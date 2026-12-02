@@ -377,6 +377,15 @@ export function findPullRequests(text, repos = []) {
   return out;
 }
 
+// マージ待ち（review）のタスクで、利用者にマージしてもらう PR / MR（成果物・現在地に書かれたもの）。
+// states: url → 'open' | 'merged' | 'closed'（読めたものだけ）。開いている・分からないものを先に、マージ済み・閉じたものを後に
+export function reviewPrItems(t, repos = [], states = new Map()) {
+  if (!t || t.status !== 'review') return [];
+  const items = findPullRequests(t.refsText, repos).map((x) => ({ ...x, state: states.get(x.url) || 'unknown' }));
+  const done = (x) => (x.state === 'merged' || x.state === 'closed' ? 1 : 0);
+  return items.map((x, i) => [x, i]).sort((a, b) => done(a[0]) - done(b[0]) || a[1] - b[1]).map(([x]) => x);
+}
+
 // ---- 信号（3 色）とグラフ用の集計 ----
 
 const HOUR = 3600 * 1000;
