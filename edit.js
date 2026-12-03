@@ -519,6 +519,12 @@ export function linkSegments(text) {
   return out;
 }
 
+// マージ待ちの PR / MR への一言（任意）を、指示に添える。notes: [{ label, url, text }]。空の一言は足さない
+export function withPrNotes(instruction, notes = []) {
+  const lines = notes.filter((n) => oneLine(n.text)).map((n) => `${oneLine(n.label)}（${oneLine(n.url)}）について: ${oneLine(n.text)}`);
+  return [String(instruction || '').trim(), ...lines].filter(Boolean).join('\n');
+}
+
 // 利用者からの指示（質問への回答とは別に、その場で思いついたこと）を「## 利用者への質問と回答」の末尾に足す。
 // 形: `- 指示（<日付>、<書き手>）: <1 行目>`、2 行目以降は 2 文字下げる。節が無ければ「## 決定事項」の前（無ければ「## ログ」の前）に作る。
 // 書き換えの画面から applyTaskEdits の instruction で使う

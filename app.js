@@ -7,13 +7,13 @@ import {
   parseTask, sortTasks, parseInbox, pickFiles, ageText, isOrgMember,
   parseProject, parseRoster, findPullRequests, taskSignal, pcSignal, overallSignal,
   countByProject, countByDay, doneRatio, absText, usageView, nextResume,
-  taskPhase, runningTaskIds, PHASE_JA, PHASE_TURN, questionState, autoReloadHold, AUTO_RELOAD_MINUTES,
+  taskPhase, runningTaskIds, PHASE_JA, PHASE_TURN, questionState, autoReloadHold, AUTO_RELOAD_MINUTES, reviewPrItems,
 } from './parse.js';
 import {
   PRIORITIES, STATUSES, STAGES, staleChanges, kickRequestPath, kickRequest, applyTaskEdits, flagFront, planReorder, priorityColumns, lineDiff, commitMessage, isoLocal,
   MERGE_METHODS, parsePrUrl, summarizeChecks, mergeVerdict, githubRepos, taskForPr,
   normalizeSlug, newTaskId, inboxEntry, appendToInbox, renderTask,
-  tasksPathOf, reopenTask, addendumOnly, copyRequest, linkSegments,
+  tasksPathOf, reopenTask, addendumOnly, copyRequest, linkSegments, withPrNotes,
 } from './edit.js';
 import { OPEN_STATUSES, projectSummary, matrix, shade, squarify, dayWindow, ganttRows, createdSeries, ribbonLayout, cumulative,
   calendarDays, sumDays, gridCells, timeTicks, limitRows, usageWindows, nightSpans, SUN_PLACE } from './viz.js';
@@ -359,6 +359,11 @@ function openEditor(t) {
   const check = (input, label) => el('span', { class: 'check' }, input, el('span', {}, label));
   const openCount = t.questions.filter((q) => questionState(q) === 'open').length;
   const answers = t.questions.map((q) => ({ q, input: el('input', { name: q.id, placeholder: q.answer ? '置き換えるときだけ書く' : '回答を書く', spellcheck: 'false' }) }));
+  // マージ待ち（review）のタスクは、マージしてもらう PR / MR を、質問と同じ形で出す。一言は任意（未入力でも「（まだ）」を出さない）
+  const prProject = view && view.projects ? view.projects.get(t.project) : null;
+  const prItems = reviewPrItems(t, prProject ? prProject.repos : []).map((x) => ({
+    x, input: el('input', { name: `pr-${x.label}`, placeholder: '（任意）この PR について一言。指示として残します', spellcheck: 'false' }),
+  }));
   const note = el('input', { name: 'log', placeholder: '（任意）ログに残すメモ。空なら変更の要約', spellcheck: 'false' });
   // 質問への回答とは別の、その場で思いついた指示。「利用者への質問と回答」の末尾に「- 指示（日付、書き手）: …」で足す
   const instruction = el('textarea', { name: 'instruction', rows: '3', placeholder: '（任意）質問への回答とは別に、エージェントへの指示・追加の依頼。複数行で書けます', spellcheck: 'false' });
@@ -387,7 +392,8 @@ function openEditor(t) {
           priority: f.priority.value, status: f.status.value, stage: f.stage.value, assignee: f.assignee.value,
           ...flagFront({ paused: t.pausedRaw, keep_session: t.keepSessionRaw }, { paused: f.paused.checked, pausedReason: f.pausedReason.value, keepSession: f.keepSession.checked }),
         },
-        answers: ans, instruction: instruction.value, log: note.value,
+        answers: ans, log: note.value,
+        instruction: withPrNotes(instruction.value, prItems.map(({ x, input }) => ({ label: x.label, url: x.url, text: input.value }))),
       }, { who: WHO() });
       if (!r.changed) { msg.className = 'status'; msg.textContent = '変わったところがありません'; return; }
       confirmAndSend(`書き換えの確認: ${t.id}`, [{ path: t.path, before: text, after: r.text }], commitMessage(ctx.login, '書き換え', [t.id]));
@@ -412,6 +418,7 @@ function openEditor(t) {
         q.details && q.details.length ? el('ul', { class: 'q-details sub' }, ...q.details.map((d) => el('li', {}, ...linkify(d)))) : null,
         el('div', { class: 'sub' }, '回答: ', ...(q.answer ? linkify(q.answer) : [el('span', { class: 'q-pending' }, '（まだ）')])),
         input)),
+      ...prSection(prItems, t),
       el('h3', {}, '指示（回答とは別に）'),
       el('label', { class: 'field' }, instruction,
         el('span', { class: 'sub' }, '「利用者への質問と回答」の末尾に「- 指示（日付、書き手）: …」として足します。状態は変えません（エージェントは、次に起きたときに読みます。すぐに動かすなら下の「即時実行」）')),
@@ -419,6 +426,46 @@ function openEditor(t) {
       kickRow),
     msg, el('div', { class: 'dlg-actions' }, cancel, next));
   if (!dlg.open) dlg.showModal();
+}
+
+// 書き換えの画面の「マージする PR」: 質問と同じ箱で、PR へのリンク・状態・マージのボタン・任意の一言。
+// 状態（開いている・マージ済み・閉じている）は GitHub の PR だけ、開いたあとに読んで書き足す
+const PR_STATE_JA = { open: 'マージ待ち', merged: 'マージ済み', closed: '閉じている', unknown: '状態を読んでいます…' };
+function prSection(items, t) {
+  if (!items.length) return [];
+  const count = el('span', { class: 'q-open-count' });
+  const setCount = () => {
+    const n = items.filter((it) => !['merged', 'closed'].includes(it.state)).length;
+    count.textContent = n ? ` マージ待ち ${n} 件` : '';
+  };
+  const boxes = items.map((it) => {
+    const badge = el('span', { class: 'q-badge' }, 'マージ待ち');
+    const stateText = el('span', { class: 'sub' });
+    const box = el('div', { class: 'question q-open pr-item' },
+      el('div', {}, badge, el('strong', {}, it.x.label), ' ', link(it.x.url, it.x.url)),
+      el('div', { class: 'sub' }, '状態: ', stateText, ' ', parsePrUrl(it.x.url) ? mergeButton(t, it.x) : prPageButtons(it.x, true)),
+      it.input);
+    const show = (state) => {
+      it.state = state;
+      const finished = state === 'merged' || state === 'closed';
+      box.className = `question pr-item ${finished ? 'q-answered' : 'q-open'}`;
+      badge.style.display = finished ? 'none' : '';   // .q-badge の display が hidden 属性に勝つので、直に消す
+      stateText.textContent = PR_STATE_JA[state] || state;
+      setCount();
+    };
+    const pr = parsePrUrl(it.x.url);
+    if (!pr) show('open');   // GitLab の MR は状態を読まない（マージ待ちとして出す）
+    else {
+      show('unknown');
+      gh(ctx.token, `/repos/${pr.owner}/${pr.repo}/pulls/${pr.number}`, { allow404: true })
+        .then((res) => show(res.body ? (res.body.merged ? 'merged' : res.body.state === 'open' ? 'open' : 'closed') : 'open'))
+        .catch(() => { show('open'); stateText.textContent = '読めませんでした（マージ待ちとして出しています）'; });
+    }
+    return box;
+  });
+  return [el('h3', {}, 'マージする PR / MR', count),
+    el('p', { class: 'sub' }, 'マージ待ちのタスクの成果物・現在地に書かれた PR / MR です。一言は任意です（書くと「指示」として残します）'),
+    ...boxes];
 }
 
 // 並べ替え: 動かしたタスクと、振り直しで order の変わるタスクを、1 コミットで
