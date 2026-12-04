@@ -7,7 +7,7 @@ import {
   parseTask, sortTasks, parseInbox, pickFiles, ageText, isOrgMember,
   parseProject, parseRoster, findPullRequests, taskSignal, pcSignal, overallSignal,
   countByProject, countByDay, doneRatio, absText, usageView, nextResume,
-  taskPhase, runningTaskIds, PHASE_JA, PHASE_TURN, questionState, autoReloadHold, AUTO_RELOAD_MINUTES, reviewPrItems,
+  taskPhase, runningTaskIds, PHASE_JA, PHASE_TURN, questionState, autoReloadHold, AUTO_RELOAD_MINUTES, reviewPrItems, prMergeOrder,
 } from './parse.js';
 import {
   PRIORITIES, STATUSES, STAGES, staleChanges, kickRequestPath, kickRequest, applyTaskEdits, flagFront, planReorder, priorityColumns, lineDiff, commitMessage, isoLocal,
@@ -431,40 +431,63 @@ function openEditor(t) {
 // 書き換えの画面の「マージする PR」: 質問と同じ箱で、PR へのリンク・状態・マージのボタン・任意の一言。
 // 状態（開いている・マージ済み・閉じている）は GitHub の PR だけ、開いたあとに読んで書き足す
 const PR_STATE_JA = { open: 'マージ待ち', merged: 'マージ済み', closed: '閉じている', unknown: '状態を読んでいます…' };
+// 積み重ねた PR の順（prMergeOrder）の表示
+function prOrderText(o) {
+  if (!o || o.kind === 'now') return '';
+  if (o.kind === 'after') return `${o.dep} の後（${o.dep} をマージし、エージェントが base を ${o.defaultBranch} に付け替えてから。いまは base が ${o.base}）`;
+  return `エージェントの base の付け替え待ち（${o.dep ? `${o.dep} は済み。` : ''}base が ${o.base} のままなので、マージしても ${o.defaultBranch} に入りません）`;
+}
 function prSection(items, t) {
   if (!items.length) return [];
   const count = el('span', { class: 'q-open-count' });
-  const setCount = () => {
-    const n = items.filter((it) => !['merged', 'closed'].includes(it.state)).length;
-    count.textContent = n ? ` マージ待ち ${n} 件` : '';
+  // GitHub の PR は、状態と base・head を読んで、いまマージしてよいもの（base が基準ブランチ）と、
+  // 前の PR・base の付け替えを待つもの（積み重ねた PR）を分ける。待つものにはマージのボタンを出さない
+  const refresh = () => {
+    let open = 0, now = 0;
+    for (const it of items) {
+      const finished = it.state === 'merged' || it.state === 'closed';
+      const o = prMergeOrder({ label: it.x.label, ...it.info, state: it.state }, items.map((o2) => ({ label: o2.x.label, ...o2.info, state: o2.state })));
+      const waiting = !!o && o.kind !== 'now';
+      if (!finished) open += 1;
+      if (o && o.kind === 'now') now += 1;
+      it.box.className = `question pr-item ${finished ? 'q-answered' : waiting ? 'q-answered pr-wait' : 'q-open'}`;
+      it.badge.style.display = finished ? 'none' : '';   // .q-badge の display が hidden 属性に勝つので、直に消す
+      it.badge.textContent = waiting ? '後で' : o && o.kind === 'now' ? 'いまマージできる' : 'マージ待ち';
+      it.badge.className = `q-badge${waiting ? ' q-badge-wait' : ''}`;
+      it.stateText.textContent = waiting ? prOrderText(o) : PR_STATE_JA[it.state] || it.state;
+      // 待つものは、誤ってマージしないよう「状態・マージ」を出さない（GitHub で開く・URL は出す）
+      it.actions.replaceChildren(parsePrUrl(it.x.url) && !waiting ? mergeButton(t, it.x) : prPageButtons(it.x, true));
+    }
+    const wait = open - now;
+    count.textContent = !open ? '' : now && wait > 0 ? ` マージ待ち ${open} 件（いまマージできる ${now} 件・後で ${wait} 件）` : ` マージ待ち ${open} 件`;
   };
   const boxes = items.map((it) => {
-    const badge = el('span', { class: 'q-badge' }, 'マージ待ち');
-    const stateText = el('span', { class: 'sub' });
-    const box = el('div', { class: 'question q-open pr-item' },
-      el('div', {}, badge, el('strong', {}, it.x.label), ' ', link(it.x.url, it.x.url)),
-      el('div', { class: 'sub' }, '状態: ', stateText, ' ', parsePrUrl(it.x.url) ? mergeButton(t, it.x) : prPageButtons(it.x, true)),
+    it.badge = el('span', { class: 'q-badge' }, 'マージ待ち');
+    it.stateText = el('span', { class: 'sub' });
+    it.actions = el('span', {});
+    it.info = {};
+    it.box = el('div', { class: 'question q-open pr-item' },
+      el('div', {}, it.badge, el('strong', {}, it.x.label), ' ', link(it.x.url, it.x.url)),
+      el('div', { class: 'sub' }, '状態: ', it.stateText, ' ', it.actions),
       it.input);
-    const show = (state) => {
-      it.state = state;
-      const finished = state === 'merged' || state === 'closed';
-      box.className = `question pr-item ${finished ? 'q-answered' : 'q-open'}`;
-      badge.style.display = finished ? 'none' : '';   // .q-badge の display が hidden 属性に勝つので、直に消す
-      stateText.textContent = PR_STATE_JA[state] || state;
-      setCount();
-    };
-    const pr = parsePrUrl(it.x.url);
-    if (!pr) show('open');   // GitLab の MR は状態を読まない（マージ待ちとして出す）
-    else {
-      show('unknown');
-      gh(ctx.token, `/repos/${pr.owner}/${pr.repo}/pulls/${pr.number}`, { allow404: true })
-        .then((res) => show(res.body ? (res.body.merged ? 'merged' : res.body.state === 'open' ? 'open' : 'closed') : 'open'))
-        .catch(() => { show('open'); stateText.textContent = '読めませんでした（マージ待ちとして出しています）'; });
-    }
-    return box;
+    return it.box;
   });
+  for (const it of items) {
+    const pr = parsePrUrl(it.x.url);
+    if (!pr) { it.state = 'open'; continue; }   // GitLab の MR は状態を読まない（マージ待ちとして出す）
+    it.state = 'unknown';
+    gh(ctx.token, `/repos/${pr.owner}/${pr.repo}/pulls/${pr.number}`, { allow404: true })
+      .then((res) => {
+        const b = res.body;
+        it.state = b ? (b.merged ? 'merged' : b.state === 'open' ? 'open' : 'closed') : 'open';
+        if (b) it.info = { base: b.base && b.base.ref, head: b.head && b.head.ref, defaultBranch: b.base && b.base.repo && b.base.repo.default_branch };
+        refresh();
+      })
+      .catch(() => { it.state = 'open'; refresh(); it.stateText.textContent = '読めませんでした（マージ待ちとして出しています）'; });
+  }
+  refresh();
   return [el('h3', {}, 'マージする PR / MR', count),
-    el('p', { class: 'sub' }, 'マージ待ちのタスクの成果物・現在地に書かれた PR / MR です。一言は任意です（書くと「指示」として残します）'),
+    el('p', { class: 'sub' }, 'マージ待ちのタスクの成果物・現在地に書かれた PR / MR です。「後で」の PR は、前の PR の作業ブランチに積んであり、前の PR のマージのあと、エージェントが base を基準ブランチに付け替えてからマージします（それまでは「状態・マージ」を出しません）。一言は任意です（書くと「指示」として残します）'),
     ...boxes];
 }
 

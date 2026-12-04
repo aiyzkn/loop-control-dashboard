@@ -62,3 +62,35 @@ test('一言だけ書いたときも、指示として「利用者への質問�
   assert.match(r.text, /- 指示（2026-12-03、dashboard:x）: b#6（https:\/\/github\.com\/a\/b\/pull\/6）について: マージしました/);
   assert.match(r.text, /^status: review$/m);
 });
+
+test('prMergeOrder: base が基準ブランチならいま、前の PR の上に積んであれば後で、前が済んだのに base が残れば付け替え待ち', async () => {
+  const { prMergeOrder } = await import('../parse.js');
+  const m3 = { label: 'b#7', state: 'open', base: 'main', head: 'm3', defaultBranch: 'main' };
+  const m4 = { label: 'b#8', state: 'open', base: 'm3', head: 'm4', defaultBranch: 'main' };
+  const m5 = { label: 'b#9', state: 'open', base: 'm4', head: 'm5', defaultBranch: 'main' };
+  const all = [m3, m4, m5];
+  assert.deepEqual(prMergeOrder(m3, all), { kind: 'now' });
+  assert.deepEqual(prMergeOrder(m4, all), { kind: 'after', dep: 'b#7', base: 'm3', defaultBranch: 'main' });
+  assert.equal(prMergeOrder(m5, all).dep, 'b#8');
+  // #7 がマージされたが、#8 の base は m3 のまま → 付け替え待ち
+  const merged = [{ ...m3, state: 'merged' }, m4, m5];
+  assert.deepEqual(prMergeOrder(m4, merged), { kind: 'retarget', dep: 'b#7', base: 'm3', defaultBranch: 'main' });
+  // 前の PR がタスクに無い・まだ読めていない → 付け替え待ち（dep は空）
+  assert.equal(prMergeOrder(m4, [m4]).kind, 'retarget');
+  assert.equal(prMergeOrder(m4, [{ ...m3, state: 'unknown' }, m4]).dep, '');
+  // 開いていない・base が分からない
+  assert.equal(prMergeOrder({ ...m3, state: 'merged' }, all), null);
+  assert.equal(prMergeOrder({ ...m3, state: 'unknown' }, all), null);
+  assert.deepEqual(prMergeOrder({ label: 'x', state: 'open' }, []), { kind: 'now' });
+});
+
+test('mergeVerdict: base が基準ブランチでない（積み重ねた）PR はマージさせない', async () => {
+  const { mergeVerdict } = await import('../edit.js');
+  const pr = { state: 'open', merged: false, draft: false, mergeable: true, mergeable_state: 'clean' };
+  const on = (ref) => ({ ...pr, base: { ref, repo: { default_branch: 'main' } } });
+  assert.equal(mergeVerdict(on('main'), null).ok, true);
+  const v = mergeVerdict(on('loop/x/m3'), null);
+  assert.equal(v.ok, false);
+  assert.match(v.reasons[0], /loop\/x\/m3/);
+  assert.match(v.reasons[0], /main に入りません/);
+});
