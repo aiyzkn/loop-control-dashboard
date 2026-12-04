@@ -47,21 +47,21 @@ tr.st-waiting td:first-child { color: var(--warn); }
 /* ---- 3 色信号・メーター・グラフ ---- */
 :root {
   /* タスクの状態のラベル色: Claude の番は暖色、利用者の番は寒色、そのほかは灰色（20261128-status-labels） */
-  --ph-running: #c0331e; --ph-confirm: #9a6700; --ph-doing: #c45a00; --ph-ready: #b4235f; --ph-wait-spec: #0f766e; --ph-wait-approval: #1d4ed8; --ph-wait-command: #5b3cc4; --ph-wait-answer: #0b7285; --ph-review: #7e22ce; --ph-blocked: #57606a; --ph-draft: #8c959f; --ph-waiting: var(--ph-wait-answer);
+  --ph-running: #c0331e; --ph-merged: #8a5a00; --ph-confirm: #9a6700; --ph-doing: #c45a00; --ph-ready: #b4235f; --ph-wait-spec: #0f766e; --ph-wait-approval: #1d4ed8; --ph-wait-command: #5b3cc4; --ph-wait-answer: #0b7285; --ph-review: #7e22ce; --ph-blocked: #57606a; --ph-draft: #8c959f; --ph-waiting: var(--ph-wait-answer);
   --st-doing: #1a7f37; --st-waiting: #bf8700; --st-blocked: #cf222e; --st-ready: #0969da; --st-draft: #8c959f; --st-review: #bf3989;
   --lamp-off: #d0d7de; --housing: #24292f; --needle: #24292f;
   --created: #8c959f; --archived: #1a7f37; --done: #8250df;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --ph-running: #e5533d; --ph-confirm: #b88700; --ph-doing: #d9731a; --ph-ready: #d6417f; --ph-wait-spec: #13968a; --ph-wait-approval: #3b72e8; --ph-wait-command: #7a5ce0; --ph-wait-answer: #1597b0; --ph-review: #9b4dd6; --ph-blocked: #6e7781; --ph-draft: #545d68; --ph-waiting: var(--ph-wait-answer);
+    --ph-running: #e5533d; --ph-merged: #c08a1a; --ph-confirm: #b88700; --ph-doing: #d9731a; --ph-ready: #d6417f; --ph-wait-spec: #13968a; --ph-wait-approval: #3b72e8; --ph-wait-command: #7a5ce0; --ph-wait-answer: #1597b0; --ph-review: #9b4dd6; --ph-blocked: #6e7781; --ph-draft: #545d68; --ph-waiting: var(--ph-wait-answer);
     --st-doing: #3fb950; --st-waiting: #d29922; --st-blocked: #f85149; --st-ready: #4493f8; --st-draft: #6e7681; --st-review: #db61a2;
     --lamp-off: #30363d; --housing: #010409; --needle: #e6edf3;
     --created: #6e7681; --archived: #3fb950; --done: #a371f7;
   }
 }
 :root[data-theme="dark"] {
-    --ph-running: #e5533d; --ph-confirm: #b88700; --ph-doing: #d9731a; --ph-ready: #d6417f; --ph-wait-spec: #13968a; --ph-wait-approval: #3b72e8; --ph-wait-command: #7a5ce0; --ph-wait-answer: #1597b0; --ph-review: #9b4dd6; --ph-blocked: #6e7781; --ph-draft: #545d68; --ph-waiting: var(--ph-wait-answer);
+    --ph-running: #e5533d; --ph-merged: #c08a1a; --ph-confirm: #b88700; --ph-doing: #d9731a; --ph-ready: #d6417f; --ph-wait-spec: #13968a; --ph-wait-approval: #3b72e8; --ph-wait-command: #7a5ce0; --ph-wait-answer: #1597b0; --ph-review: #9b4dd6; --ph-blocked: #6e7781; --ph-draft: #545d68; --ph-waiting: var(--ph-wait-answer);
     --st-doing: #3fb950; --st-waiting: #d29922; --st-blocked: #f85149; --st-ready: #4493f8; --st-draft: #6e7681; --st-review: #db61a2;
     --lamp-off: #30363d; --housing: #010409; --needle: #e6edf3;
     --created: #6e7681; --archived: #3fb950; --done: #a371f7;
@@ -115,6 +115,7 @@ tr.st-waiting td:first-child { color: var(--warn); }
 .badge.st-draft { background: var(--ph-draft); }
 .badge.ph-running { background: var(--ph-running); }
 .badge.ph-confirm { background: var(--ph-confirm); }
+.badge.ph-merged { background: var(--ph-merged); }
 .badge.ph-doing { background: var(--ph-doing); }
 .badge.ph-ready { background: var(--ph-ready); }
 .badge.ph-wait-spec { background: var(--ph-wait-spec); }
@@ -187,6 +188,7 @@ button:disabled { opacity: 0.4; cursor: default; }
 .task-card.st-draft { border-left-color: var(--ph-draft); }
 .task-card.ph-running { border-left-color: var(--ph-running); }
 .task-card.ph-confirm { border-left-color: var(--ph-confirm); }
+.task-card.ph-merged { border-left-color: var(--ph-merged); }
 .task-card.ph-doing { border-left-color: var(--ph-doing); }
 .task-card.ph-ready { border-left-color: var(--ph-ready); }
 .task-card.ph-wait-spec { border-left-color: var(--ph-wait-spec); }
@@ -386,7 +388,7 @@ svg.limit-chart .now { stroke: var(--link); stroke-width: 2; }
   color-scheme: dark;
   --bg: #050b14; --fg: #cdeefb; --muted: #7fa6bb; --line: #1d4a5e; --card: #0a1824;
   --ok: #3dffa0; --warn: #ffb020; --err: #ff4d5e; --link: #36d6ff;
-  --ph-running: #ff4d3d; --ph-confirm: #ffb020; --ph-doing: #ff7a3d; --ph-ready: #ff5fa8; --ph-wait-spec: #2ee6c8; --ph-wait-approval: #4d8dff; --ph-wait-command: #9d8bff; --ph-wait-answer: #36d6ff; --ph-review: #c08bff; --ph-blocked: #5f7d8c; --ph-draft: #3f5866; --ph-waiting: var(--ph-wait-answer);
+  --ph-running: #ff4d3d; --ph-merged: #ffd04d; --ph-confirm: #ffb020; --ph-doing: #ff7a3d; --ph-ready: #ff5fa8; --ph-wait-spec: #2ee6c8; --ph-wait-approval: #4d8dff; --ph-wait-command: #9d8bff; --ph-wait-answer: #36d6ff; --ph-review: #c08bff; --ph-blocked: #5f7d8c; --ph-draft: #3f5866; --ph-waiting: var(--ph-wait-answer);
   --st-doing: #3dffa0; --st-waiting: #ffb020; --st-blocked: #ff4d5e; --st-ready: #36d6ff; --st-draft: #5f7d8c; --st-review: #ff6ad5;
   --lamp-off: #10232f; --housing: #02060b; --needle: #ffb020;
   --created: #5f7d8c; --archived: #3dffa0; --done: #b48cff;

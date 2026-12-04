@@ -7,7 +7,7 @@ import {
   parseTask, sortTasks, parseInbox, pickFiles, ageText, isOrgMember,
   parseProject, parseRoster, findPullRequests, taskSignal, pcSignal, overallSignal,
   countByProject, countByDay, doneRatio, absText, usageView, nextResume,
-  taskPhase, runningTaskIds, PHASE_JA, PHASE_TURN, questionState, autoReloadHold, AUTO_RELOAD_MINUTES, reviewPrItems, prMergeOrder,
+  taskPhase, runningTaskIds, PHASE_JA, PHASE_TURN, questionState, autoReloadHold, AUTO_RELOAD_MINUTES, reviewPrItems, prMergeOrder, prsFinished,
 } from './parse.js';
 import {
   PRIORITIES, STATUSES, STAGES, staleChanges, kickRequestPath, kickRequest, applyTaskEdits, flagFront, planReorder, priorityColumns, lineDiff, commitMessage, isoLocal,
@@ -149,6 +149,7 @@ async function load(token) {
   doneShown = DONE_PAGE;
   contribCache = null;    // GitHub の芝も、読み込みのたびに（ビジュアルの節を開いたときに）読み直す
   openPrsCache = null;    // 未マージの PR も、読み込みのたびに（節を開いたときに）読み直す
+  prStateCache = new Map();   // マージ待ちのタスクの PR の状態も、読み込みのたびに読み直す
   ctx = {
     token, login: me.login, branch, head,
     canWrite: !!(repoInfo.permissions && repoInfo.permissions.push),
@@ -319,6 +320,48 @@ function confirmAndSend(title, items, message, { back, onSent, note } = {}) {
 
 const WHO = () => `dashboard:${ctx.login}`;
 
+// マージ待ち（review）のタスクの PR の状態を読み、すべてマージ済み・閉じていれば、表示を「マージ済み・Claude 確認待ち」にする
+// （t.prsFinished。値の status は書き換えない。書き換えは利用者が「Claude に戻す」で行う。PC の kick.ps1 も同じ状態を検知してセッションを起こす）。
+// GitHub の PR だけを読む（GitLab の MR を含むタスクは対象にしない）。読んだ状態は読み込みのたびに捨てる
+let prStateCache = new Map();   // PR の URL → 'open' | 'merged' | 'closed'、読んでいる間は Promise
+function checkReviewPrs(tasks, projects) {
+  if (!ctx || !ctx.token) return;
+  let changed = false;
+  const pending = [];
+  for (const t of tasks) {
+    if (t.status !== 'review') continue;
+    const all = reviewPrItems(t, (projects.get(t.project) || {}).repos || []);
+    const urls = all.filter((x) => parsePrUrl(x.url)).map((x) => x.url);
+    if (!urls.length || urls.length !== all.length) continue;
+    const states = urls.map((u) => prStateCache.get(u));
+    if (states.every((x) => typeof x === 'string')) {
+      const f = prsFinished(states);
+      if (!!t.prsFinished !== f) { t.prsFinished = f; changed = true; }
+      continue;
+    }
+    for (const u of urls) {
+      const cur = prStateCache.get(u);
+      if (cur instanceof Promise) { pending.push(cur); continue; }
+      if (cur) continue;
+      const pr = parsePrUrl(u);
+      const job = gh(ctx.token, `/repos/${pr.owner}/${pr.repo}/pulls/${pr.number}`, { allow404: true })
+        .then((res) => { const b = res.body; prStateCache.set(u, b ? (b.merged ? 'merged' : b.state === 'open' ? 'open' : 'closed') : 'open'); })
+        .catch(() => { prStateCache.set(u, 'open'); });   // 読めなければマージ待ちのまま
+      prStateCache.set(u, job);
+      pending.push(job);
+    }
+  }
+  if (changed && view) queueMicrotask(() => render(view));
+  else if (pending.length) Promise.allSettled(pending).then(() => { if (view) checkReviewPrs(view.tasks, view.projects); });
+}
+
+// 書き換えに、同じコミットで即時実行の依頼（state/kick/<ID>.json）を足す。足したら true
+function withKick(items, agentId, taskId) {
+  items.push({ path: kickRequestPath(agentId), before: '', after: kickRequest({ by: WHO(), task: taskId }), overwrite: true });
+  return true;
+}
+const KICK_NOTE = (agentId, taskId) => `同じコミットで、${agentId} の PC に即時実行の依頼（タスク ${taskId}）を書きます。PC は 3 分ごとに見に行き、ほかのセッションが手を動かしていなければセッションを起こします（スマートフォンから保存したときも、PC が起きていれば進みます）`;
+
 // 即時実行の依頼: 指令リポジトリに state/kick/<ID>.json を書く（1 コミット）。PC が 3 分ごと（kick.pollMinutes）に見に行き、
 // ほかのセッションが手を動かしていなければ、新しいウィンドウでセッションを起こす。PC に HTTP の口は開けない
 function requestKick(agentId, task = '', { back } = {}) {
@@ -371,13 +414,31 @@ function openEditor(t) {
   // このタスクを実行（即時実行の依頼）。宛先は担当のエージェント、無ければ PC の状況のあるエージェントから選ぶ
   const agentIds = [...new Set([t.claimedBy, ...((view && view.pcs) || []).map((p) => p.agentId)].filter((x) => x && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(x)))];
   let kickRow = null;
+  let target = null;
+  // 保存と同時にこのタスクを実行（即時実行の依頼を同じコミットで書く）。作業中（doing）にする・回答で doing に戻るときは既定でオン。
+  // 利用者が触ったら、その後は自動で変えない
+  const autoKick = el('input', { type: 'checkbox', name: 'autoKick' });
+  let autoKickTouched = false;
+  autoKick.addEventListener('change', () => { autoKickTouched = true; });
   if (agentIds.length && !t.paused && !['done', 'dropped', 'draft'].includes(t.status)) {   // 一時停止のタスクは起こさない（kick.ps1 も見送る）
-    const target = select('kickAgent', agentIds, t.claimedBy && agentIds.includes(t.claimedBy) ? t.claimedBy : agentIds[0]);
+    target = select('kickAgent', agentIds, t.claimedBy && agentIds.includes(t.claimedBy) ? t.claimedBy : agentIds[0]);
     const kick = el('button', { type: 'button' }, 'このタスクを実行');
     kick.addEventListener('click', () => requestKick(target.value, t.id, { back: () => openEditor(t) }));
     kickRow = el('div', {}, el('h3', {}, '即時実行'),
-      el('div', { class: 'fields' }, row('実行するエージェント', target, t.claimedBy ? `担当のエージェント以外を選ぶと、選んだエージェントの PC が、依頼を担当の ${t.claimedBy} に回します（エスカレーション。届くまで最大で 2 回の見回り分）` : '着手できる（assignee が合う）エージェントを選ぶ。合わないエージェントを選ぶと、assignee のエージェント（ID で指定されているとき）に依頼を回します')),
+      el('div', { class: 'fields' },
+        row('保存と同時に実行', check(autoKick, '保存と同時にこのタスクを実行する'), '「差分を見る」→「送る」で、書き換えと一緒に即時実行の依頼も書きます（1 コミット）。作業中（doing）にするとき・回答で doing に戻るときは既定でオン。スマートフォンから指示したときも、PC が起きていれば数分で始まります'),
+        row('実行するエージェント', target, t.claimedBy ? `担当のエージェント以外を選ぶと、選んだエージェントの PC が、依頼を担当の ${t.claimedBy} に回します（エスカレーション。届くまで最大で 2 回の見回り分）` : '着手できる（assignee が合う）エージェントを選ぶ。合わないエージェントを選ぶと、assignee のエージェント（ID で指定されているとき）に依頼を回します')),
       kick);
+    const predict = () => {
+      if (autoKickTouched) return;
+      const toDoing = f.status.value === 'doing' && t.status !== 'doing';
+      const opens = answers.filter((a) => !a.q.answer);
+      const allAnswered = f.status.value === t.status && ['waiting', 'review'].includes(t.status) && opens.length > 0 && opens.every((a) => a.input.value.trim());
+      autoKick.checked = toDoing || allAnswered;
+    };
+    f.status.addEventListener('change', predict);
+    for (const a of answers) a.input.addEventListener('input', predict);
+    predict();
   }
   const msg = el('p', { class: 'status', role: 'status' });
   const next = el('button', { type: 'button', class: 'primary' }, '差分を見る');
@@ -396,7 +457,10 @@ function openEditor(t) {
         instruction: withPrNotes(instruction.value, prItems.map(({ x, input }) => ({ label: x.label, url: x.url, text: input.value }))),
       }, { who: WHO() });
       if (!r.changed) { msg.className = 'status'; msg.textContent = '変わったところがありません'; return; }
-      confirmAndSend(`書き換えの確認: ${t.id}`, [{ path: t.path, before: text, after: r.text }], commitMessage(ctx.login, '書き換え', [t.id]));
+      const items = [{ path: t.path, before: text, after: r.text }];
+      const kicked = !!(target && autoKick.checked) && withKick(items, target.value, t.id);
+      confirmAndSend(`書き換えの確認: ${t.id}`, items, commitMessage(ctx.login, kicked ? '書き換えと即時実行' : '書き換え', [t.id]),
+        { back: () => openEditor(t), note: kicked ? KICK_NOTE(target.value, t.id) : undefined });
     } catch (e) { msg.className = 'status error'; msg.textContent = e.message; }
   });
   dlg.replaceChildren(
@@ -418,7 +482,7 @@ function openEditor(t) {
         q.details && q.details.length ? el('ul', { class: 'q-details sub' }, ...q.details.map((d) => el('li', {}, ...linkify(d)))) : null,
         el('div', { class: 'sub' }, '回答: ', ...(q.answer ? linkify(q.answer) : [el('span', { class: 'q-pending' }, '（まだ）')])),
         input)),
-      ...prSection(prItems, t),
+      ...prSection(prItems, t, () => handBackMerged(t, target && autoKick.checked ? target.value : '', () => openEditor(t))),
       el('h3', {}, '指示（回答とは別に）'),
       el('label', { class: 'field' }, instruction,
         el('span', { class: 'sub' }, '「利用者への質問と回答」の末尾に「- 指示（日付、書き手）: …」として足します。状態は変えません（エージェントは、次に起きたときに読みます。すぐに動かすなら下の「即時実行」）')),
@@ -437,9 +501,13 @@ function prOrderText(o) {
   if (o.kind === 'after') return `${o.dep} の後（${o.dep} をマージし、エージェントが base を ${o.defaultBranch} に付け替えてから。いまは base が ${o.base}）`;
   return `エージェントの base の付け替え待ち（${o.dep ? `${o.dep} は済み。` : ''}base が ${o.base} のままなので、マージしても ${o.defaultBranch} に入りません）`;
 }
-function prSection(items, t) {
+function prSection(items, t, onHandBack) {
   if (!items.length) return [];
   const count = el('span', { class: 'q-open-count' });
+  // PR がすべてマージ済み・閉じたら「Claude に戻す」（ログと doing。GitHub の画面でマージしたとき）
+  const handBack = el('button', { type: 'button', class: 'primary', hidden: '' }, 'Claude に戻す（マージ済みを記録）');
+  handBack.addEventListener('click', () => { if (onHandBack) onHandBack(); });
+  const handBackNote = el('p', { class: 'sub', hidden: '' }, 'PR はすべてマージ済み・閉じています。「Claude に戻す」で、ログに「マージ済みを確認」を書いて作業中（doing）に戻します（エージェントが残りを確かめて完了にします）。下の「保存と同時に実行」がオンなら、即時実行の依頼も一緒に書きます');
   // GitHub の PR は、状態と base・head を読んで、いまマージしてよいもの（base が基準ブランチ）と、
   // 前の PR・base の付け替えを待つもの（積み重ねた PR）を分ける。待つものにはマージのボタンを出さない
   const refresh = () => {
@@ -458,6 +526,9 @@ function prSection(items, t) {
       // 待つものは、誤ってマージしないよう「状態・マージ」を出さない（GitHub で開く・URL は出す）
       it.actions.replaceChildren(parsePrUrl(it.x.url) && !waiting ? mergeButton(t, it.x) : prPageButtons(it.x, true));
     }
+    const allDone = items.every((it) => it.state === 'merged' || it.state === 'closed');
+    handBack.hidden = !(allDone && t.status === 'review' && ctx.canWrite);
+    handBackNote.hidden = handBack.hidden;
     const wait = open - now;
     count.textContent = !open ? '' : now && wait > 0 ? ` マージ待ち ${open} 件（いまマージできる ${now} 件・後で ${wait} 件）` : ` マージ待ち ${open} 件`;
   };
@@ -488,7 +559,20 @@ function prSection(items, t) {
   refresh();
   return [el('h3', {}, 'マージする PR / MR', count),
     el('p', { class: 'sub' }, 'マージ待ちのタスクの成果物・現在地に書かれた PR / MR です。「後で」の PR は、前の PR の作業ブランチに積んであり、前の PR のマージのあと、エージェントが base を基準ブランチに付け替えてからマージします（それまでは「状態・マージ」を出しません）。一言は任意です（書くと「指示」として残します）'),
-    ...boxes];
+    ...boxes, handBackNote, handBack];
+}
+
+// GitHub の画面でマージ済みのタスクを、ログに記録して作業中（doing）に戻す。agentId があれば即時実行の依頼も同じコミットで書く
+function handBackMerged(t, agentId, back) {
+  if (!ctx || !ctx.canWrite || busy) return;
+  const before = ctx.texts.get(t.path);
+  let r;
+  try { r = applyTaskEdits(before, { log: 'GitHub でマージ済みを確認（ダッシュボード）', handBack: true }, { who: WHO() }); }
+  catch (e) { setStatus(e.message, 'error'); return; }
+  const items = [{ path: t.path, before, after: r.text }];
+  const kicked = !!agentId && withKick(items, agentId, t.id);
+  confirmAndSend(`Claude に戻す: ${t.id}`, items, commitMessage(ctx.login, kicked ? 'マージ済みを記録して即時実行' : 'マージ済みを記録', [t.id]),
+    { back, note: kicked ? KICK_NOTE(agentId, t.id) : undefined });
 }
 
 // 並べ替え: 動かしたタスクと、振り直しで order の変わるタスクを、1 コミットで
@@ -921,6 +1005,9 @@ function render({ branch, tasks, pcs, inbox, projects, roster, archivedCount, pa
 
   // 並べ替え
   renderBoard(open);
+
+  // マージ待ちのタスクの PR がすべてマージ済み・閉じたか（GitHub の画面でマージしたとき）。読み終えて変われば描き直す
+  checkReviewPrs(tasks, projects);
 
   // 未マージの PR（節を開いたときだけ読む）
   renderOpenPrs({ tasks, projects });
