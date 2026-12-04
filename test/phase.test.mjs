@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { parseTask, taskPhase, runningTaskIds, lastLogAuthor, PHASES, PHASE_JA, PHASE_TURN } from '../parse.js';
+import { parseTask, taskPhase, runningTaskIds, lastLogAuthor, lastLogEvent, prsFinished, PHASES, PHASE_JA, PHASE_TURN } from '../parse.js';
 
 const doc = (front, body = '') => `---\n${front}\n---\n\n# t\n\n## 利用者への質問と回答\n\n${body}\n\n## ログ\n\n`;
 
@@ -54,4 +54,32 @@ test('表示の状態ごとに、名前・番・ラベル色（ライト・ダ�
   }
   // 利用者の番と Claude の番が、どちらも 1 つ以上ある
   assert.ok(PHASES.some((p) => PHASE_TURN[p] === 'user') && PHASES.some((p) => PHASE_TURN[p] === 'agent'));
+});
+
+test('マージ済み・Claude 確認待ち: マージを記録したログで doing に戻ったもの、PR がすべてマージ済みの review（20261204-merged-needs-claude-status）', () => {
+  assert.equal(lastLogEvent('- 2026-12-05T09:00:00+09:00 [a-pc] claim\n- 2026-12-05T10:00:00+09:00 [dashboard:me] PR https://github.com/o/r/pull/1 をマージ（merge、abc1234）'),
+    'PR https://github.com/o/r/pull/1 をマージ（merge、abc1234）');
+  assert.equal(lastLogEvent(''), '');
+  const merged = parseTask('projects/p/tasks/m.md', doc('id: m\nstatus: doing\nclaimed_by: a-pc')
+    + '- 2026-12-05T09:00:00+09:00 [a-pc] claim\n- 2026-12-05T10:00:00+09:00 [dashboard:me] PR https://github.com/o/r/pull/1 をマージ（merge、abc1234）\n');
+  assert.equal(taskPhase(merged), 'merged');
+  assert.equal(taskPhase(merged, new Set(['m'])), 'running');
+  const handed = parseTask('projects/p/tasks/h.md', doc('id: h\nstatus: doing\nclaimed_by: a-pc')
+    + '- 2026-12-05T10:00:00+09:00 [dashboard:me] GitHub でマージ済みを確認（ダッシュボード）\n');
+  assert.equal(taskPhase(handed), 'merged');
+  // 回答で戻ったものは、いままでどおり確認待ち
+  const answered = parseTask('projects/p/tasks/a.md', doc('id: a\nstatus: doing\nclaimed_by: a-pc') + '- 2026-12-05T10:00:00+09:00 [dashboard:me] Q1 に回答\n');
+  assert.equal(taskPhase(answered), 'confirm');
+  // マージ待ちのまま: PR がすべてマージ済み・閉じていれば merged、そうでなければ review
+  assert.equal(taskPhase({ status: 'review' }), 'review');
+  assert.equal(taskPhase({ status: 'review', prsFinished: true }), 'merged');
+  assert.equal(PHASE_TURN.merged, 'agent');
+});
+
+test('PR の状態がすべてマージ済み・閉じているか（空・分からないものがあれば偽）', () => {
+  assert.equal(prsFinished(['merged', 'closed']), true);
+  assert.equal(prsFinished(['merged', 'open']), false);
+  assert.equal(prsFinished(['merged', 'unknown']), false);
+  assert.equal(prsFinished([]), false);
+  assert.equal(prsFinished(undefined), false);
 });

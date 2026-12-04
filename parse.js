@@ -72,12 +72,21 @@ export function parseTask(path, text) {
     keepSession: flagValue(fm.keep_session),
     keepSessionRaw: fm.keep_session,
     lastLogBy: lastLogAuthor(section(text, 'ログ')),
+    lastLogText: lastLogEvent(section(text, 'ログ')),
     questions: parseQuestions(text),
     progress: bulletValue(here, '進行中'),
     next: bulletValue(here, '次の一手'),
     // PR / MR を拾うための本文（成果物と現在地。そのままは表示しない）
     refsText: (section(text, '成果物') + '\n' + here).replace(/<!--[\s\S]*?-->/g, ''),
   };
+}
+
+// 「## ログ」の最後の行の出来事（`- <時刻> [<ID>] <出来事>` の <出来事>）。無ければ空
+export function lastLogEvent(logText) {
+  const lines = String(logText).replace(/<!--[\s\S]*?-->/g, '').split(/\r?\n/).filter((l) => /^-\s/.test(l.trim()));
+  if (!lines.length) return '';
+  const m = /^-\s+\S+\s+\[[^\]]+\]\s*(.*)$/.exec(lines[lines.length - 1].trim());
+  return m ? m[1] : '';
 }
 
 // 「## ログ」の最後の行の書き手（`- <時刻> [<ID>] <出来事>` の <ID>）。無ければ空
@@ -90,21 +99,30 @@ export function lastLogAuthor(logText) {
 
 // 表示の状態（status を「いま誰の番か」「何を待っているか」で細かく分けたもの）。
 // status の値そのものは変えない（AGENTS.md の 8 値）。細分は、キー wait と、ログ・PC の状況から導く。
-//   Claude の番（暖色）: running 実行中 / confirm 確認待ち / doing 作業中 / ready 着手待ち
+//   Claude の番（暖色）: running 実行中 / merged マージ済み・確認待ち / confirm 確認待ち / doing 作業中 / ready 着手待ち
 //   利用者の番（寒色）: wait-spec 仕様の確認 / wait-approval 承認待ち / wait-command コマンドの実行依頼 / wait-answer 回答待ち / review マージ待ち
 //   そのほか: blocked 外部要因で停止 / draft 下書き / done・dropped
 export const WAIT_KINDS = ['spec', 'approval', 'command', 'answer'];
-export const PHASES = ['running', 'confirm', 'doing', 'ready', 'wait-spec', 'wait-approval', 'wait-command', 'wait-answer', 'review', 'blocked', 'draft'];
+export const PHASES = ['running', 'merged', 'confirm', 'doing', 'ready', 'wait-spec', 'wait-approval', 'wait-command', 'wait-answer', 'review', 'blocked', 'draft'];
 export const PHASE_JA = {
-  running: 'Claude 実行中', confirm: 'Claude 確認待ち', doing: 'Claude 作業中', ready: 'Claude 着手待ち',
+  running: 'Claude 実行中', merged: 'マージ済み・Claude 確認待ち', confirm: 'Claude 確認待ち', doing: 'Claude 作業中', ready: 'Claude 着手待ち',
   'wait-spec': '仕様の確認待ち', 'wait-approval': '承認待ち', 'wait-command': 'コマンドの実行待ち', 'wait-answer': '回答待ち', review: 'マージ待ち',
   blocked: '外部要因で停止', draft: '下書き', done: '完了', dropped: '取りやめ',
 };
 export const PHASE_TURN = {
-  running: 'agent', confirm: 'agent', doing: 'agent', ready: 'agent',
+  running: 'agent', merged: 'agent', confirm: 'agent', doing: 'agent', ready: 'agent',
   'wait-spec': 'user', 'wait-approval': 'user', 'wait-command': 'user', 'wait-answer': 'user', review: 'user',
   blocked: 'other', draft: 'other', done: 'other', dropped: 'other',
 };
+
+// PR のマージを記録したログ（ダッシュボードのマージ「PR … をマージ」・「Claude に戻す」・kick.ps1 の検知）
+export const MERGE_LOG = /をマージ|マージ済みを確認|でマージを確認/;
+
+// タスクの PR の状態（'open' | 'merged' | 'closed' | 'unknown'）がすべて分かっていて、すべてマージ済み・閉じているか
+export function prsFinished(states) {
+  const xs = [...(states || [])];
+  return xs.length > 0 && xs.every((x) => x === 'merged' || x === 'closed');
+}
 
 // running: この PC で手を動かしているセッションが担当しているタスクの ID の集まり（PC の状況の running から作る）
 export function taskPhase(t, running = new Set()) {
@@ -112,9 +130,11 @@ export function taskPhase(t, running = new Set()) {
   if (s === 'doing') {
     if (running.has(t.id)) return 'running';
     // 最後にログを書いたのが担当のエージェントでない（ダッシュボードで回答した・PR をマージしたなど）= 利用者が済ませ、エージェントが読むのを待っている
-    if (t.claimedBy && t.lastLogBy && t.lastLogBy !== t.claimedBy) return 'confirm';
+    if (t.claimedBy && t.lastLogBy && t.lastLogBy !== t.claimedBy) return MERGE_LOG.test(t.lastLogText || '') ? 'merged' : 'confirm';
     return 'doing';
   }
+  // マージ待ちのまま、PR がすべてマージ済み・閉じた（GitHub の画面でマージした。app.js が PR の状態を読んで prsFinished を付ける）
+  if (s === 'review' && t.prsFinished) return 'merged';
   if (s === 'waiting') {
     const qs = t.questions || [];
     // GitHub の画面などで全部に答えたが、status が waiting のまま（エージェントが次に読んで doing に戻す）
