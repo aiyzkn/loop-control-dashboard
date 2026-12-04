@@ -375,6 +375,10 @@ export function mergeVerdict(pr, checks, access = {}) {
   if (pr.merged) return { ok: false, merged: true, reasons: ['マージ済みです'] };
   if (pr.state !== 'open') reasons.push('閉じています');
   if (pr.draft) reasons.push('下書き（draft）です');
+  // 積み重ねた PR: base が基準ブランチでないままマージすると、基準ブランチに入らない（前の PR の作業ブランチに入るだけ）
+  const base = pr.base && pr.base.ref;
+  const def = pr.base && pr.base.repo && pr.base.repo.default_branch;
+  if (pr.state === 'open' && base && def && base !== def) reasons.push(`base が基準ブランチ（${def}）ではなく、前の PR の作業ブランチ（${base}）です。このままマージすると ${def} に入りません。前の PR をマージし、エージェントが base を ${def} に付け替えてから、マージしてください`);
   if (pr.mergeable === false || pr.mergeable_state === 'dirty') reasons.push('競合があります（手元で解消が要ります）');
   if (pr.mergeable === null || pr.mergeable === undefined) reasons.push('マージできるかを GitHub が計算中です。少し待って読み直してください');
   if (pr.mergeable_state === 'blocked') reasons.push('ブランチの保護の条件（レビュー・必須の検査など）を満たしていません');

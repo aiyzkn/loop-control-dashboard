@@ -386,6 +386,20 @@ export function reviewPrItems(t, repos = [], states = new Map()) {
   return items.map((x, i) => [x, i]).sort((a, b) => done(a[0]) - done(b[0]) || a[1] - b[1]).map(([x]) => x);
 }
 
+// 積み重ねた PR の順。いまマージしてよいか（base が基準ブランチ）、前の PR を待つか、base の付け替えを待つか。
+// pr: { label, state: 'open' | 'merged' | 'closed' | 'unknown', base, head, defaultBranch }（base・head はブランチの名前）
+// all: 同じタスクの PR（同じ形）。base が別の PR の head なら、その PR の上に積んである
+// 戻り値: null（開いていない・分からない）/ { kind: 'now' } / { kind: 'after', dep: <前の PR の label>, base, defaultBranch }
+//   / { kind: 'retarget', dep: <前の PR の label か ''>, base, defaultBranch }（前の PR はマージ済み・閉じた・見当たらない）
+export function prMergeOrder(pr, all = []) {
+  if (!pr || pr.state !== 'open') return null;
+  if (!pr.base || !pr.defaultBranch || pr.base === pr.defaultBranch) return { kind: 'now' };
+  const dep = all.find((o) => o.label !== pr.label && o.head && o.head === pr.base && o.state !== 'unknown');
+  const common = { base: pr.base, defaultBranch: pr.defaultBranch };
+  if (dep && dep.state === 'open') return { kind: 'after', dep: dep.label, ...common };
+  return { kind: 'retarget', dep: dep ? dep.label : '', ...common };
+}
+
 // ---- 信号（3 色）とグラフ用の集計 ----
 
 const HOUR = 3600 * 1000;

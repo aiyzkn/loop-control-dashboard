@@ -233,6 +233,9 @@ dialog, .token-panel { overscroll-behavior: contain; }
 .question.q-answered strong { color: var(--muted); font-weight: 600; }
 .q-badge { display: inline-block; margin-right: 6px; padding: 0 6px; border-radius: 999px; background: var(--warn); color: var(--bg); font-size: 11px; font-weight: 600; line-height: 1.6; vertical-align: 1px; }
 .q-open-count { color: var(--warn); font-size: 13px; font-weight: 600; }
+/* 積み重ねた PR のうち、前の PR・base の付け替えを待つもの（いまはマージしない） */
+.q-badge.q-badge-wait { background: var(--muted); }
+.question.pr-wait { border-style: dashed; }
 .diff-file { margin: 8px 0; }
 .diff-path { font-family: ui-monospace, monospace; font-size: 12px; }
 pre.diff { margin: 4px 0; padding: 6px; overflow-x: auto; background: var(--card); border-radius: 6px; font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
