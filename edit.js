@@ -421,8 +421,8 @@ export function taskForPr(tasks, url, prsOf) {
 
 // archive/ のパスと tasks/ のパスを行き来する
 export function tasksPathOf(archivePath) {
-  const m = /^projects\/([A-Za-z0-9][A-Za-z0-9._-]*)\/archive\/([A-Za-z0-9][A-Za-z0-9._-]*\.md)$/.exec(String(archivePath));
-  if (!m) throw new Error(`archive/ のタスクのパスではありません: ${archivePath}`);
+  const m = /^projects\/([A-Za-z0-9][A-Za-z0-9._-]*)\/archived?\/([A-Za-z0-9][A-Za-z0-9._-]*\.md)$/.exec(String(archivePath));
+  if (!m) throw new Error(`archive/・archived/ のタスクのパスではありません: ${archivePath}`);
   return `projects/${m[1]}/tasks/${m[2]}`;
 }
 
