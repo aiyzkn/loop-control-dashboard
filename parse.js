@@ -48,13 +48,16 @@ export function flagValue(v) {
 // タスクファイルを、一覧に出す形にする
 export function parseTask(path, text) {
   const fm = parseFrontMatter(text);
-  const m = /^projects\/([^/]+)\/(tasks|archive)\/([^/]+)\.md$/.exec(path);
+  const m = /^projects\/([^/]+)\/(tasks|archive|archived)\/([^/]+)\.md$/.exec(path);
   const here = section(text, '現在地');
   return {
     path,
     project: fm.project || (m ? m[1] : ''),
     id: fm.id || (m ? m[3] : ''),
-    archived: m ? m[2] === 'archive' : false,
+    archived: m ? m[2] !== 'tasks' : false,   // 保管済み（archive/ = 完了・取りやめ、archived/ = アーカイブ）
+    aged: m ? m[2] === 'archived' : false,
+    depends: fm.depends || '',
+    claimedAt: fm.claimed_at || '',
     title: fm.title || '',
     status: fm.status || '',
     stage: fm.stage || '',
@@ -107,12 +110,12 @@ export const PHASES = ['running', 'merged', 'confirm', 'doing', 'ready', 'wait-s
 export const PHASE_JA = {
   running: 'Claude 実行中', merged: 'マージ済み・Claude 確認待ち', confirm: 'Claude 確認待ち', doing: 'Claude 作業中', ready: 'Claude 着手待ち',
   'wait-spec': '仕様の確認待ち', 'wait-approval': '承認待ち', 'wait-command': 'コマンドの実行待ち', 'wait-answer': '回答待ち', review: 'マージ待ち',
-  blocked: '外部要因で停止', draft: '下書き', done: '完了', dropped: '取りやめ',
+  blocked: '外部要因で停止', draft: '下書き', done: '完了', dropped: '取りやめ', archived: 'アーカイブ',
 };
 export const PHASE_TURN = {
   running: 'agent', merged: 'agent', confirm: 'agent', doing: 'agent', ready: 'agent',
   'wait-spec': 'user', 'wait-approval': 'user', 'wait-command': 'user', 'wait-answer': 'user', review: 'user',
-  blocked: 'other', draft: 'other', done: 'other', dropped: 'other',
+  blocked: 'other', draft: 'other', done: 'other', dropped: 'other', archived: 'other',
 };
 
 // PR のマージを記録したログ（ダッシュボードのマージ「PR … をマージ」・「Claude に戻す」・kick.ps1 の検知）
@@ -159,7 +162,7 @@ export function runningTaskIds(pcs) {
 }
 
 const PRIORITY_RANK = { urgent: 0, solo: 1, high: 2, normal: 3, low: 4 };
-const STATUS_RANK = { doing: 0, waiting: 1, review: 2, blocked: 3, ready: 4, draft: 5, done: 6, dropped: 7 };
+const STATUS_RANK = { doing: 0, waiting: 1, review: 2, blocked: 3, ready: 4, draft: 5, done: 6, dropped: 7, archived: 8 };
 export function priorityRank(p) { return p in PRIORITY_RANK ? PRIORITY_RANK[p] : PRIORITY_RANK.normal; }
 
 // order（任意の数。小さいほど先）。無い・数でなければ null
@@ -282,18 +285,20 @@ export function pickFiles(treeEntries) {
   const pcs = [];
   const projects = [];
   const archived = [];
+  const aged = [];   // archived/（アーカイブ。完了の割合の母数に入れない）
   let inbox = '';
   let roster = '';
   for (const e of treeEntries) {
     if (e.type !== 'blob') continue;
     if (/^projects\/[^/]+\/tasks\/[^/]+\.md$/.test(e.path)) tasks.push(e.path);
     else if (/^projects\/[^/]+\/archive\/[^/]+\.md$/.test(e.path)) archived.push(e.path);   // 数えるだけで、読まない
+    else if (/^projects\/[^/]+\/archived\/[^/]+\.md$/.test(e.path)) aged.push(e.path);
     else if (/^projects\/[^/]+\/project\.md$/.test(e.path)) projects.push(e.path);
     else if (/^state\/pcs\/[^/]+\.json$/.test(e.path)) pcs.push(e.path);
     else if (e.path === 'inbox.md') inbox = e.path;
     else if (e.path === 'roster.md') roster = e.path;
   }
-  return { tasks, pcs, inbox, projects, archived, roster };
+  return { tasks, pcs, inbox, projects, archived, aged, roster };
 }
 
 // 「何分前」の表示。ISO 8601 が読めなければ空
@@ -428,7 +433,7 @@ const HOUR = 3600 * 1000;
 export function taskSignal(t, now = Date.now()) {
   if (t.status === 'blocked') return 'red';
   // 一時停止は、利用者が外すまで進まない（注意）
-  if (t.paused && !['done', 'dropped', 'draft'].includes(t.status)) return 'yellow';
+  if (t.paused && !['done', 'dropped', 'archived', 'draft'].includes(t.status)) return 'yellow';
   if (t.status === 'waiting' || t.status === 'review' || t.status === 'ready') return 'yellow';
   if (t.status === 'doing') {
     const hb = Date.parse(t.heartbeatAt);
@@ -515,4 +520,110 @@ export function nextResume(p, now = Date.now()) {
     if (!Number.isNaN(t) && t > now) return { at: p[key], kind };
   }
   return null;
+}
+
+// ---- 依存（depends）とアーカイブ（archived）。キットの AutoLoop.psm1（ConvertFrom-DependsText・Get-DependencyState）と同じ書式・判定 ----
+// 先頭の 1 行: depends: <先行|後続> <全て|1つでも> <着手|完了> → <開始|完了>: <ID>, <ID> ; <次の規則>（英語 pred|succ all|any start|done -> start|done も読む）
+export const DEP_JA = {
+  rel: { pred: '先行', succ: '後続' },
+  mode: { all: '全て', any: '1つでも' },
+  on: { start: '着手', done: '完了' },
+  do: { start: '開始', done: '完了' },
+};
+const DEP_WORD = {
+  先行: 'pred', pred: 'pred', 後続: 'succ', succ: 'succ',
+  全て: 'all', すべて: 'all', all: 'all', '1つでも': 'any', ひとつでも: 'any', any: 'any',
+  着手: 'start', 開始: 'start', start: 'start', 完了: 'done', done: 'done',
+};
+export function parseDepends(text) {
+  const rules = [];
+  const errors = [];
+  for (const part0 of String(text || '').split(/\s*;\s*/)) {
+    const part = part0.trim().replace(/1 つでも/g, '1つでも');
+    if (!part) continue;
+    const m = /^(\S+)\s+(\S+)\s+(\S+)\s*(?:→|->)\s*([^:：\s]+)\s*[:：]\s*(.+)$/.exec(part);
+    const r = m && { rel: DEP_WORD[m[1]], mode: DEP_WORD[m[2]], on: DEP_WORD[m[3]], do: DEP_WORD[m[4]], ids: m[5].split(/[,、\s]+/).map((s) => s.trim()).filter(Boolean) };
+    if (!r || !['pred', 'succ'].includes(r.rel) || !['all', 'any'].includes(r.mode) || !['start', 'done'].includes(r.on) || !['start', 'done'].includes(r.do) || !r.ids.length) {
+      errors.push(`読めない規則: ${part}`);
+      continue;
+    }
+    rules.push(r);
+  }
+  return { rules, errors };
+}
+export function dependsText(rules) {
+  return (rules || []).filter((r) => r && r.ids && r.ids.length)
+    .map((r) => `${DEP_JA.rel[r.rel]} ${DEP_JA.mode[r.mode]} ${DEP_JA.on[r.on]} → ${DEP_JA.do[r.do]}: ${r.ids.join(', ')}`).join(' ; ');
+}
+// タスクが出来事（start = 着手した / done = 完了した）に達したか
+export function taskReached(t, on) {
+  if (!t) return false;
+  if (on === 'done') return ['done', 'archived'].includes(t.status);
+  return ['doing', 'waiting', 'review', 'blocked', 'done', 'archived'].includes(t.status) || !!t.claimedAt;
+}
+// 依存の判定に使う ID → タスク。開いているタスクは読んだもの、保管済みは本文を読まずにフォルダで決める（archive/ = done、archived/ = archived）
+export function dependencyIndex(tasks, archivePaths = [], agedPaths = []) {
+  const idx = new Map();
+  const idOf = (p) => (/\/([^/]+)\.md$/.exec(p) || [])[1];
+  for (const p of archivePaths) { const id = idOf(p); if (id) idx.set(id, { id, status: 'done', path: p }); }
+  for (const p of agedPaths) { const id = idOf(p); if (id) idx.set(id, { id, status: 'archived', path: p }); }
+  for (const t of tasks || []) if (t && t.id) idx.set(t.id, t);
+  return idx;
+}
+// タスクの依存の状態。startBlocked: 「開始」の規則を満たしていない / doneReady: 「完了」の規則をすべて満たした
+export function dependencyState(task, idx) {
+  const res = { hasRules: false, startBlocked: false, doneReady: false, notes: [], warnings: [] };
+  if (!task || !task.depends) return res;
+  const { rules, errors } = parseDepends(task.depends);
+  res.warnings.push(...errors);
+  if (!rules.length) return res;
+  res.hasRules = true;
+  let doneRules = 0;
+  let doneOk = true;
+  for (const r of rules) {
+    let hits = 0;
+    const missing = [];
+    for (const id of r.ids) {
+      const o = idx.get(id);
+      if (!o) { res.warnings.push(`依存のタスク ${id} が見つからない`); missing.push(id); continue; }
+      if (o.status === 'dropped') res.warnings.push(`依存のタスク ${id} は取りやめ（dropped）`);
+      if (taskReached(o, r.on)) hits += 1; else missing.push(id);
+    }
+    const ok = r.mode === 'all' ? hits === r.ids.length : hits >= 1;
+    if (r.do === 'start' && !ok) { res.startBlocked = true; res.notes.push(`依存待ち（${dependsText([r])}。未: ${missing.join(', ')}）`); }
+    if (r.do === 'done') { doneRules += 1; if (!ok) doneOk = false; }
+  }
+  res.doneReady = doneRules > 0 && doneOk;
+  return res;
+}
+// 逆向きの関係（相手のタスクから見た依存）: ID → [{ from: 規則を書いたタスクの ID, rule }]
+export function dependents(tasks) {
+  const out = new Map();
+  for (const t of tasks || []) {
+    for (const r of parseDepends(t && t.depends).rules) {
+      for (const id of r.ids) { if (!out.has(id)) out.set(id, []); out.get(id).push({ from: t.id, rule: r }); }
+    }
+  }
+  return out;
+}
+// 「開始」の依存の循環。見つけた輪を 'A → B → A' の形で返す
+export function dependencyCycles(tasks) {
+  const edges = new Map();
+  for (const t of tasks || []) {
+    const ids = parseDepends(t && t.depends).rules.filter((r) => r.do === 'start').flatMap((r) => r.ids);
+    if (ids.length) edges.set(t.id, ids);
+  }
+  const state = new Map();
+  const stack = [];
+  const cycles = [];
+  const visit = (n) => {
+    state.set(n, 1); stack.push(n);
+    for (const m of edges.get(n) || []) {
+      if (state.get(m) === 1) cycles.push([...stack.slice(stack.indexOf(m)), m].join(' → '));
+      else if (!state.get(m)) visit(m);
+    }
+    stack.pop(); state.set(n, 2);
+  };
+  for (const n of edges.keys()) if (!state.get(n)) visit(n);
+  return cycles;
 }

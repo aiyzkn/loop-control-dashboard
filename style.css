@@ -107,6 +107,15 @@ tr.st-waiting td:first-child { color: var(--warn); }
 .flag { display: inline-block; padding: 0 6px; border-radius: 10px; font-size: 12px; white-space: nowrap; border: 1px solid currentColor; background: transparent; }
 .flag-paused { color: var(--ph-blocked); border-style: dashed; }
 .flag-keep { color: var(--ph-wait-approval); }
+.flag-deps { color: var(--ph-blocked); font-weight: 600; }
+.flag-dep { color: var(--ph-ready); }
+.flag-dep-warn { border-style: dashed; }
+.flag-dep-rev { color: var(--ph-review); border-style: dotted; }
+.deps-editor { display: grid; gap: 8px; }
+.deps-rule { display: grid; gap: 6px; padding: 8px; border: 1px solid var(--line, #8884); border-radius: 6px; }
+.deps-line { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.deps-pick { width: 100%; max-width: 100%; }
+.badge.st-archived { opacity: .7; }
 .badge.st-doing { background: var(--ph-doing); }
 .badge.st-waiting { background: var(--ph-waiting); }
 .badge.st-blocked { background: var(--ph-blocked); }

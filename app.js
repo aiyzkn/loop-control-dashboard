@@ -8,6 +8,7 @@ import {
   parseProject, parseRoster, findPullRequests, taskSignal, pcSignal, overallSignal,
   countByProject, countByDay, doneRatio, absText, usageView, nextResume,
   taskPhase, runningTaskIds, PHASE_JA, PHASE_TURN, questionState, autoReloadHold, AUTO_RELOAD_MINUTES, reviewPrItems, prMergeOrder, prsFinished,
+  DEP_JA, parseDepends, dependsText, dependencyState, dependencyIndex, dependents, dependencyCycles,
 } from './parse.js';
 import {
   PRIORITIES, STATUSES, STAGES, staleChanges, kickRequestPath, kickRequest, applyTaskEdits, flagFront, planReorder, priorityColumns, lineDiff, commitMessage, isoLocal,
@@ -163,6 +164,7 @@ async function load(token) {
   view = {
     branch, tasks, pcs, inbox, projects, roster,
     archivedCount: files.archived.length,
+    agedCount: (files.aged || []).length,
     paths: entries.filter((e) => e.type === 'blob').map((e) => e.path),
     files, truncated: tree.truncated,
   };
@@ -398,6 +400,7 @@ function openEditor(t) {
   };
   f.paused.checked = !!t.paused;
   f.keepSession.checked = !!t.keepSession;
+  const deps = depsEditor(t);
   // チェックボックスと文字を 1 行に（行全体が label なので、label を入れ子にしない）
   const check = (input, label) => el('span', { class: 'check' }, input, el('span', {}, label));
   const openCount = t.questions.filter((q) => questionState(q) === 'open').length;
@@ -452,6 +455,8 @@ function openEditor(t) {
         front: {
           priority: f.priority.value, status: f.status.value, stage: f.stage.value, assignee: f.assignee.value,
           ...flagFront({ paused: t.pausedRaw, keep_session: t.keepSessionRaw }, { paused: f.paused.checked, pausedReason: f.pausedReason.value, keepSession: f.keepSession.checked }),
+          // 依存: 規則があれば 1 行で書く。無くなったら空にする（もともと無ければ書かない）
+          ...(deps.value() || t.depends ? { depends: deps.value() } : {}),
         },
         answers: ans, log: note.value,
         instruction: withPrNotes(instruction.value, prItems.map(({ x, input }) => ({ label: x.label, url: x.url, text: input.value }))),
@@ -473,7 +478,8 @@ function openEditor(t) {
         row('段階', f.stage),
         row('割り当て（assignee）', f.assignee, 'any・エージェントの ID・道具の名前'),
         row('一時停止（paused）', el('span', { class: 'check-row' }, check(f.paused, '一時停止する'), f.pausedReason), '着手・再開・自動起動の対象にしません（担当中なら、エージェントは区切りで記録して止まります）。状態と担当はそのまま。付け外しは利用者だけ'),
-        row('セッションを保つ（keep_session）', check(f.keepSession, 'セッションを終わらせない'), 'このタスクを担当したセッションを、上限の解除待ち・入力の無い時間が続いても閉じません（Chrome の拡張機能をつないだセッションなど）。ほかのセッションは、そのセッションが動いている間はこのタスクを取りません')),
+        row('セッションを保つ（keep_session）', check(f.keepSession, 'セッションを終わらせない'), 'このタスクを担当したセッションを、上限の解除待ち・入力の無い時間が続いても閉じません（Chrome の拡張機能をつないだセッションなど）。ほかのセッションは、そのセッションが動いている間はこのタスクを取りません'),
+        row('依存（depends）', deps.node, '「開始」: 条件を満たすまで、このタスクに着手しません（依存待ち）。「完了」: 条件を満たしたら、PC の見回りがこのタスクを完了にします（作業中は除く）。着手 = 作業中・判断待ち・マージ待ち・停止・完了、完了 = 完了・アーカイブ。取りやめ・見つからない ID は満たしません')),
       answers.length ? el('h3', {}, '利用者への質問と回答',
         openCount ? el('span', { class: 'q-open-count' }, ` 未回答 ${openCount} 件`) : null) : null,
       // 未回答は色の帯と薄い地で目立たせ、回答済みは文字を控えめにする（並びは変えない）
@@ -686,14 +692,64 @@ function phaseBadge(t) {
   return flags.length ? el('span', { class: 'badges' }, badge, ...flags) : badge;
 }
 
-// 一時停止・セッションを保つの印（状態のラベルの横）
+// 一時停止・セッションを保つ・依存の印（状態のラベルの横）
 function flagChips(t) {
   const out = [];
+  if (depView && OPEN.includes(t.status)) {
+    const ds = dependencyState(t, depView.idx);
+    const NL = String.fromCharCode(10);
+    const warn = ds.warnings.length ? `${NL}注意: ${ds.warnings.join(' / ')}` : '';
+    if (ds.startBlocked && ['ready', 'draft'].includes(t.status)) out.push(el('span', { class: 'flag flag-deps', title: `${ds.notes.join(NL)}${warn}` }, '依存待ち'));
+    else if (ds.hasRules || ds.warnings.length) out.push(el('span', { class: `flag flag-dep${ds.warnings.length ? ' flag-dep-warn' : ''}`, title: `depends: ${dependsText(parseDepends(t.depends).rules)}${warn}` }, '依存'));
+    const rev = depView.rev.get(t.id) || [];
+    if (rev.length) out.push(el('span', { class: 'flag flag-dep-rev', title: rev.map((x) => `${x.from} が、このタスクを ${DEP_JA.rel[x.rule.rel]}として待つ（${DEP_JA.mode[x.rule.mode]} ${DEP_JA.on[x.rule.on]} → ${DEP_JA.do[x.rule.do]}）`).join(NL) }, `関係 ${rev.length}`));
+  }
   if (t.paused) out.push(el('span', { class: 'flag flag-paused', title: `paused: ${t.pausedRaw}（着手・再開・自動起動の対象にしない）` }, '一時停止'));
   if (t.keepSession) out.push(el('span', { class: 'flag flag-keep', title: 'keep_session（担当したセッションを終わらせない）' }, 'セッション保持'));
   return out;
 }
 const OPEN = ['doing', 'waiting', 'review', 'blocked', 'ready', 'draft'];
+let depView = null;   // 依存の判定（render のたびに作り直す）
+
+// 依存（depends）の書き換え: 規則ごとに {先行/後続} {全て/1つでも} {着手/完了} → {開始/完了} と、相手のタスク（複数選べる）。
+// 一覧に無いタスク（完了・アーカイブ）は ID を書き足す。保存すると先頭の depends: に 1 行で書く（キットの書式）
+function depsEditor(t) {
+  const box = el('div', { class: 'deps-editor' });
+  const candidates = ((view && view.tasks) || []).filter((o) => o.id !== t.id && OPEN.includes(o.status))
+    .sort((a, b) => (a.project + a.id).localeCompare(b.project + b.id));
+  const rows = [];
+  const sel = (key, cur) => {
+    const s = el('select', { 'aria-label': key });
+    for (const [v, ja] of Object.entries(DEP_JA[key])) { const o = el('option', { value: v }, ja); if (v === cur) o.selected = true; s.append(o); }
+    return s;
+  };
+  const addRow = (r = { rel: 'pred', mode: 'all', on: 'done', do: 'start', ids: [] }) => {
+    const known = new Set(candidates.map((c) => c.id));
+    const pick = el('select', { multiple: '', size: String(Math.min(6, Math.max(3, candidates.length))), 'aria-label': '相手のタスク', class: 'deps-pick' },
+      ...candidates.map((c) => { const o = el('option', { value: c.id }, `${c.id}  ${c.title || ''}`); if (r.ids.includes(c.id)) o.selected = true; return o; }));
+    const extra = el('input', { placeholder: '一覧に無い ID（完了・アーカイブなど。カンマ区切り）', spellcheck: 'false', value: r.ids.filter((id) => !known.has(id)).join(', ') });
+    const f = { rel: sel('rel', r.rel), mode: sel('mode', r.mode), on: sel('on', r.on), do: sel('do', r.do) };
+    const remove = el('button', { type: 'button', class: 'small' }, 'この規則を消す');
+    const node = el('div', { class: 'deps-rule' },
+      el('div', { class: 'deps-line' }, f.rel, ' タスクが ', f.mode, ' ', f.on, ' したら、このタスクを ', f.do),
+      pick, extra, remove);
+    const row = {
+      node,
+      value: () => ({ rel: f.rel.value, mode: f.mode.value, on: f.on.value, do: f.do.value,
+        ids: [...[...pick.selectedOptions].map((o) => o.value), ...extra.value.split(/[,、\s]+/).map((s) => s.trim()).filter(Boolean)] }),
+    };
+    remove.addEventListener('click', () => { rows.splice(rows.indexOf(row), 1); node.remove(); });
+    rows.push(row);
+    box.insertBefore(node, add);
+  };
+  const add = el('button', { type: 'button', class: 'small' }, '規則を足す');
+  add.addEventListener('click', () => addRow());
+  box.append(add);
+  const parsed = parseDepends(t.depends);
+  for (const r of parsed.rules) addRow(r);
+  if (parsed.errors.length) box.prepend(el('p', { class: 'sub error' }, `読めない規則があります（保存すると消えます）: ${parsed.errors.join(' / ')}`));
+  return { node: box, value: () => dependsText(rows.map((r) => r.value()).filter((r) => r.ids.length)) };
+}
 const PRIORITY_JA = { urgent: '緊急', solo: '単独', high: '高', normal: '普通', low: '低' };
 const DECISION_JA = { 'kick-work': '起こした（作業）', 'kick-idle': '起こした（手が空いたとき）', skip: '見送り', error: '失敗' };
 const SIGNAL_JA = { red: '赤（止まっている・失敗）', yellow: '黄（判断待ち・着手待ち・注意）', green: '緑（進んでいる）', off: '消灯（下書き・動きなし）' };
@@ -863,8 +919,10 @@ function repoLinks(p) {
     r.account && r.account !== '-' ? el('span', { class: 'sub' }, ' ・ ', link(r.accountUrl, '@' + r.account, 'account')) : null)));
 }
 
-function render({ branch, tasks, pcs, inbox, projects, roster, archivedCount, paths, files, truncated }) {
+function render({ branch, tasks, pcs, inbox, projects, roster, archivedCount, agedCount = 0, paths, files, truncated }) {
   const now = Date.now();
+  // 依存: ID → タスク（保管済みはフォルダで状態を決める）、逆向きの関係、循環
+  depView = { idx: dependencyIndex(tasks, files.archived, files.aged || []), rev: dependents(tasks), cycles: dependencyCycles(tasks) };
   const open = tasks.filter((t) => OPEN.includes(t.status));
   const active = open.filter((t) => ['doing', 'waiting', 'review', 'blocked'].includes(t.status));
   const taskSigs = open.map((t) => taskSignal(t, now));
@@ -890,7 +948,7 @@ function render({ branch, tasks, pcs, inbox, projects, roster, archivedCount, pa
       el('div', {}, el('div', { class: 'overall-title' }, '全体の信号'), el('div', { class: 'sub' }, SIGNAL_JA[overall]),
         el('div', { class: 'sub' }, `タスク 赤 ${taskSigs.filter((s) => s === 'red').length} / 黄 ${taskSigs.filter((s) => s === 'yellow').length} / 緑 ${taskSigs.filter((s) => s === 'green').length}・PC 赤 ${pcSigs.filter((s) => s === 'red').length} / 黄 ${pcSigs.filter((s) => s === 'yellow').length} / 緑 ${pcSigs.filter((s) => s === 'green').length}`))),
     el('div', { class: 'gauges' },
-      gauge({ ratio, label: '完了の割合', value: `${Math.round(ratio * 100)}%`, sub: `完了 ${archivedCount} / 全 ${archivedCount + open.length} 件` }),
+      gauge({ ratio, label: '完了の割合', value: `${Math.round(ratio * 100)}%`, sub: `完了 ${archivedCount} / 全 ${archivedCount + open.length} 件${agedCount ? `（アーカイブ ${agedCount} 件は数えない）` : ''}` }),
       gauge({ ratio: moving, label: '手が動いている割合', value: active.length ? `${Math.round(moving * 100)}%` : '—', sub: `作業中 ${counts.doing || 0} / 担当中 ${active.length} 件` }),
       gauge({ ratio: freshMin == null ? 1 : Math.min(freshMin / 180, 1), label: 'PC の最後の確認', value: freshMin == null ? '—' : ageText(new Date(newest).toISOString(), now), sub: '3 時間で振り切れ', tone: 'good-low' })),
   );
@@ -1055,11 +1113,13 @@ const byIdDesc = (a, b) => b.split('/').pop().localeCompare(a.split('/').pop());
 function renderDone({ files, projects, branch }) {
   const box = $('done');
   const fold = box.closest('details');
-  const total = files.archived.length;
-  $('doneCount').textContent = `（${total} 件）`;
+  // 完了（archive/）とアーカイブ（archived/）を ID の新しい順に並べる（アーカイブは完了の割合には数えない）
+  const donePaths = [...files.archived, ...(files.aged || [])];
+  const total = donePaths.length;
+  $('doneCount').textContent = `（${files.archived.length} 件${(files.aged || []).length ? `・アーカイブ ${files.aged.length} 件` : ''}）`;
   const draw = () => {
     if (!total) { box.replaceChildren(el('p', { class: 'note' }, '完了したタスクはありません')); return; }
-    const paths = [...files.archived].sort(byIdDesc).slice(0, doneShown);
+    const paths = [...donePaths].sort(byIdDesc).slice(0, doneShown);
     const unread = paths.filter((p) => !archivedTexts.has(p));
     if (unread.length) {
       box.replaceChildren(el('p', { class: 'note' }, `読んでいます…（${unread.length} 件。API を ${unread.length} 回）`));
@@ -1072,7 +1132,7 @@ function renderDone({ files, projects, branch }) {
       el('tbody', {}, ...rows.map((t) => {
         const pj = projects.get(t.project);
         return el('tr', {},
-          el('td', {}, el('span', { class: `badge st-${t.status}` }, t.status === 'dropped' ? '取りやめ' : t.status === 'done' ? '完了' : STATUS_JA[t.status] || t.status)),
+          el('td', {}, el('span', { class: `badge st-${t.status}` }, t.status === 'dropped' ? '取りやめ' : t.status === 'done' ? '完了' : t.status === 'archived' ? 'アーカイブ' : STATUS_JA[t.status] || t.status)),
           el('td', {}, link(pj ? blobUrl(branch, pj.path) : '', t.project)),
           el('td', {}, link(blobUrl(branch, t.path), t.title || t.id), el('div', { class: 'sub' }, t.id)),
           el('td', {}, t.stage),

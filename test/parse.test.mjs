@@ -108,7 +108,7 @@ test('読むファイルを選ぶ（完了したタスクは読まない）', ()
     { type: 'blob', path: 'roster.md' },
   ]);
   assert.deepEqual(r, { tasks: ['projects/demo/tasks/a.md'], pcs: ['state/pcs/pc1-claude.json'], inbox: 'inbox.md',
-    projects: ['projects/demo/project.md'], archived: ['projects/demo/archive/b.md'], roster: 'roster.md' });
+    projects: ['projects/demo/project.md'], archived: ['projects/demo/archive/b.md'], aged: [], roster: 'roster.md' });
 });
 
 test('何分前の表示', () => {
