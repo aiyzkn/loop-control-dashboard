@@ -210,7 +210,8 @@ export function parseQuestions(text) {
       out.push(cur);
       return;
     }
-    const a = /^\s+-\s*回答[:：]\s*(.*)$/.exec(l);
+    // 「回答」とコロンの間の括弧書き（日付・書き手。例 `  - 回答（2026-12-04、利用者）: …`）も許す（20261210-answer-format）
+    const a = /^\s+-\s*回答(?:\s*[（(][^）)]*[）)])?\s*[:：]\s*(.*)$/.exec(l);
     if (a && cur && cur.answerLine < 0) { cur.answer = a[1].trim(); cur.answerLine = i; return; }
     // 質問の下の字下げした行（PR の URL・選択肢など）。2 つめ以降の回答の行も含める。質問でない行（- 指示 …）で区切る
     if (cur && /^\s+\S/.test(l)) cur.details.push(l.trim().replace(/^-\s*/, ''));

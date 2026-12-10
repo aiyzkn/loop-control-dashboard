@@ -259,3 +259,15 @@ test('一時停止のタスクは、信号を黄にする（done・dropped・dra
   assert.equal(taskSignal({ status: 'doing', heartbeatAt: '2026-11-29T11:00:00+09:00', paused: false }, now), 'green');
   assert.equal(taskSignal({ status: 'draft', paused: true }, now), 'off');
 });
+
+import { parseQuestions, questionState } from '../parse.js';
+
+test('回答の行: 「回答」のあとに日付・書き手の括弧があっても読む', () => {
+  const qs = parseQuestions('## 利用者への質問と回答\n\n- Q1（2026-12-04、a）: 承認しますか\n  - 回答（2026-12-04、利用者）: 承認する（推奨）\n- Q2（2026-12-05、a）: どちらですか\n  - 回答(2026-12-05、利用者・会話)：A\n- Q3: まだ\n  - 回答（2026-12-05、利用者）:\n\n## 決定事項\n');
+  assert.equal(qs.length, 3);
+  assert.equal(qs[0].answer, '承認する（推奨）');
+  assert.equal(qs[0].answerLine, 3);
+  assert.equal(qs[1].answer, 'A');
+  assert.equal(questionState(qs[0]), 'answered');
+  assert.equal(questionState(qs[2]), 'open');
+});
