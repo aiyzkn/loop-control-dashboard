@@ -467,3 +467,29 @@ svg.limit-chart .now { stroke: var(--link); stroke-width: 2; }
 }
 /* 操作の列（書き換える・写して起票・戻す・追記）。狭い画面では折り返す */
 div.ops { display: flex; flex-wrap: wrap; gap: 4px; }
+
+/* ---- 流れ（ビジネス プロセス フローのような段の帯）とマージの流れ ---- */
+.flowbar { display: flex; list-style: none; margin: 4px 0 0; padding: 0; gap: 2px; }
+.flowbar li { position: relative; flex: 1 1 0; min-width: 0; padding: 2px 10px 2px 14px; background: var(--card); color: var(--muted); border: 1px solid var(--line);
+  clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 50%, calc(100% - 8px) 100%, 0 100%, 8px 50%); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: center; }
+.flowbar li:first-child { clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 50%, calc(100% - 8px) 100%, 0 100%); padding-left: 8px; }
+.flowbar li.done { background: color-mix(in srgb, var(--ok) 18%, var(--card)); color: var(--fg); }
+.flowbar li.current { background: var(--link); color: #fff; font-weight: 600; }
+.flowbar li.current.tagged { background: var(--warn); }
+.mini-flow { max-width: 100%; }
+.mini-flow li { flex: 0 1 auto; font-size: 10px; line-height: 16px; padding: 0 9px 0 12px; text-overflow: clip; }
+.big-flow li { font-size: 14px; line-height: 28px; }
+.flow-head { margin: 10px 0 4px; }
+.flow-body { margin: 4px 0 8px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
+.flow-body p { margin: 4px 0; }
+.flow-queue { margin: 4px 0; padding-left: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
+.wait-bars { display: flex; flex-direction: column; gap: 4px; }
+.wait-row { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 2fr) auto; gap: 8px; align-items: center; font-size: 12px; }
+.wait-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wait-bar { height: 10px; background: var(--card); border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
+.wait-bar i { display: block; height: 100%; background: var(--ph-review); }
+.wait-row.long .wait-bar i { background: var(--err); }
+.wait-row.long .wait-days { color: var(--err); font-weight: 600; }
+.wait-bar i.w1 { width: 10%; } .wait-bar i.w2 { width: 20%; } .wait-bar i.w3 { width: 30%; } .wait-bar i.w4 { width: 40%; } .wait-bar i.w5 { width: 50%; }
+.wait-bar i.w6 { width: 60%; } .wait-bar i.w7 { width: 70%; } .wait-bar i.w8 { width: 80%; } .wait-bar i.w9 { width: 90%; } .wait-bar i.w10 { width: 100%; }
+@media (max-width: 640px) { .big-flow li { font-size: 12px; } .mini-flow { max-width: 100%; } }
