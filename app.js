@@ -6,7 +6,7 @@
 import {
   parseTask, sortTasks, parseInbox, pickFiles, ageText, isOrgMember,
   parseProject, parseRoster, findPullRequests, taskSignal, pcSignal, overallSignal,
-  countByProject, countByDay, doneRatio, absText, usageView, nextResume,
+  countByProject, countByDay, doneRatio, absText, usageView, nextResume, sleepView,
   taskPhase, runningTaskIds, PHASE_JA, PHASE_TURN, questionState, autoReloadHold, AUTO_RELOAD_MINUTES, reviewPrItems, prMergeOrder, prsFinished,
   DEP_JA, parseDepends, dependsText, dependencyState, dependencyIndex, dependents, dependencyCycles,
 } from './parse.js';
@@ -1005,6 +1005,17 @@ function render({ branch, tasks, pcs, inbox, projects, roster, archivedCount, ag
       v.resetsAt ? el('div', { class: 'sub' }, `解除 ${v.resetsAt}`) : null,
       u.capturedAt ? el('div', { class: 'sub' }, `値: ${ageText(u.capturedAt)}`) : null);
   };
+  // 直近のスリープ（lastSleep）。理由がアイドル（スリープを止める要求が無かった）なら注意の色にする
+  const sleepCell = (p) => {
+    const v = sleepView(p.lastSleep);
+    if (!v) return el('td', { title: 'この PC では直近のスリープを記録していない（キットの kick-poll.ps1 が lastSleep を書く）' }, el('span', { class: 'sub' }, '—'));
+    return el('td', { class: v.idle ? 'warn' : '', title: v.reasonNote },
+      `${v.slept} → ${v.woke || '（戻った記録なし）'}`,
+      el('div', { class: 'sub' }, [v.length, v.reason].filter(Boolean).join('・')),
+      v.wake ? el('div', { class: 'sub' }, `戻し方: ${v.wake}`) : null,
+      v.usage ? el('div', { class: 'sub' }, `直前の利用率: ${v.usage}`) : null,
+      v.usageNote ? el('div', { class: 'sub warn' }, v.usageNote) : null);
+  };
   // 次の復帰（上限の解除）: 復帰タスクの次の実行、無ければセッションの記録の上限の解除。どちらも無ければ「なし」
   const resumeCell = (p) => {
     const r = nextResume(p, now);
@@ -1030,6 +1041,7 @@ function render({ branch, tasks, pcs, inbox, projects, roster, archivedCount, ag
         usageCell(p, 'fiveHour'),
         usageCell(p, 'sevenDay'),
         el('td', { class: stale ? 'warn' : '' }, ageText(p.updatedAt), el('div', { class: 'sub' }, p.updatedAt || '')),
+        sleepCell(p),
         el('td', {}, DECISION_JA[p.decision] || p.decision || '', el('div', { class: 'sub' }, p.reason || '')),
         el('td', {}, sess),
         resumeCell(p),
@@ -1039,7 +1051,7 @@ function render({ branch, tasks, pcs, inbox, projects, roster, archivedCount, ag
       );
     });
     pcBody.replaceChildren(el('table', {},
-      el('thead', {}, el('tr', {}, ...['信号', 'エージェント / PC', '5 時間の利用', '週の利用', '最後の確認', '判断', 'セッション', '次の復帰（上限の解除）', '次の週次の起動', '前に起こした', '即時実行'].map((h) => el('th', {}, h)))),
+      el('thead', {}, el('tr', {}, ...['信号', 'エージェント / PC', '5 時間の利用', '週の利用', '最後の確認', '直近のスリープ', '判断', 'セッション', '次の復帰（上限の解除）', '次の週次の起動', '前に起こした', '即時実行'].map((h) => el('th', {}, h)))),
       el('tbody', {}, ...rows)), limitBlock({ pcs, roster, now }));
   }
 
