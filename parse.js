@@ -526,6 +526,47 @@ export function nextResume(p, now = Date.now()) {
   return null;
 }
 
+// 直近のスリープ（PC の状況の lastSleep。キットの kick-poll.ps1 が書く: sleptAt・wokeAt・hours・reason・wake・wakeTask・usageBefore）。
+// 返すのは null（記録なし）か { slept, woke, length, reason, reasonNote, idle, wake, usage, usageNote }。
+// reason が system-idle（スリープを止める要求が無く、OS のアイドルで寝た）のときは idle = true（表で注意の色にする）。
+// usageBefore は「寝る前の利用率」のつもりの値。取った時刻（capturedAt）が寝た時刻より後なら、寝る前の値ではないので usageNote で断る
+export const SLEEP_REASON_JA = {
+  'system-idle': ['アイドル', 'スリープを止める要求が無く、OS のアイドルで寝た（上限に達していないのに寝たなら、要確認）'],
+  'application-api': ['アプリの要求', 'アプリ（復帰タスク・上限の解除待ちなど）がスリープさせた'],
+  'button-or-lid': ['電源ボタン・ふた', '人が電源ボタンを押したか、ふたを閉じた'],
+};
+export const SLEEP_WAKE_JA = { user: '人の操作', timer: 'タイマー（復帰タスク）' };
+
+export function sleepView(s) {
+  if (!s || typeof s !== 'object' || !s.sleptAt) return null;
+  const h = Number(s.hours);
+  const length = s.hours !== null && s.hours !== undefined && s.hours !== '' && Number.isFinite(h)
+    ? (h < 1 ? `${Math.round(h * 60)} 分` : `${Math.round(h * 10) / 10} 時間`) : '';
+  const r = SLEEP_REASON_JA[s.reason];
+  const wakeJa = SLEEP_WAKE_JA[s.wake] || s.wake || '';
+  const u = s.usageBefore && typeof s.usageBefore === 'object' ? s.usageBefore : null;
+  const pct = (w) => {
+    const v = Number(w && w.usedPercentage);
+    return w && w.usedPercentage !== null && w.usedPercentage !== undefined && Number.isFinite(v) ? `${Math.round(v * 10) / 10}%` : '?';
+  };
+  const usage = u && (u.fiveHour || u.sevenDay) ? `5 時間 ${pct(u.fiveHour)}・週 ${pct(u.sevenDay)}` : '';
+  const cap = Date.parse(u && u.capturedAt);
+  const slept = Date.parse(s.sleptAt);
+  const usageNote = usage && !Number.isNaN(cap) && !Number.isNaN(slept) && cap > slept
+    ? `値は寝た後（${absText(u.capturedAt)}）に取ったもの。寝る前の値ではない` : '';
+  return {
+    slept: absText(s.sleptAt),
+    woke: absText(s.wokeAt),
+    length,
+    reason: r ? r[0] : (s.reason || '不明'),
+    reasonNote: r ? r[1] : '理由の記録が無い・知らない値',
+    idle: s.reason === 'system-idle',
+    wake: wakeJa + (s.wakeTask ? `（${s.wakeTask}）` : ''),
+    usage,
+    usageNote,
+  };
+}
+
 // ---- 依存（depends）とアーカイブ（archived）。キットの AutoLoop.psm1（ConvertFrom-DependsText・Get-DependencyState）と同じ書式・判定 ----
 // 先頭の 1 行: depends: <先行|後続> <全て|1つでも> <着手|完了> → <開始|完了>: <ID>, <ID> ; <次の規則>（英語 pred|succ all|any start|done -> start|done も読む）
 export const DEP_JA = {
