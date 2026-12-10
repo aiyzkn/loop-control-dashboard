@@ -373,6 +373,18 @@ test('一時停止・セッションを保つ: 先頭の値の読み取りと、
   assert.equal(to.pausedRaw, undefined);
   assert.equal(applyTaskEdits(old, { front: flagFront({ paused: to.pausedRaw, keep_session: to.keepSessionRaw }, { paused: false, keepSession: false }) }, { who: 'x' }).changed, false);
   assert.match(applyTaskEdits(old, { front: flagFront({}, { paused: false, keepSession: true }) }, { who: 'x' }).text, /^keep_session: true$/m);
+  // chrome: 渡したときだけ返す。入れる・外す・キーの無い古いタスク
+  const tc = parseTask('projects/p/tasks/20261129-x.md', base);
+  assert.equal(tc.chrome, false); assert.equal(tc.chromeRaw, undefined);
+  assert.equal('chrome' in flagFront({}, { paused: false, keepSession: false }), false);
+  const cOn = flagFront({ paused: t.pausedRaw, keep_session: t.keepSessionRaw, chrome: tc.chromeRaw }, { paused: false, keepSession: false, chrome: true });
+  assert.equal(cOn.chrome, 'true');
+  const rc = applyTaskEdits(base, { front: cOn }, { who: 'dashboard:me' }).text;
+  const tc2 = parseTask('projects/p/tasks/20261129-x.md', rc);
+  assert.equal(tc2.chrome, true); assert.match(rc, /^chrome: true$/m);
+  const rc2 = applyTaskEdits(rc, { front: flagFront({ paused: tc2.pausedRaw, keep_session: tc2.keepSessionRaw, chrome: tc2.chromeRaw }, { paused: false, keepSession: false, chrome: false }) }, { who: 'dashboard:me' }).text;
+  assert.match(rc2, /^chrome:$/m); assert.equal(parseTask('projects/p/tasks/20261129-x.md', rc2).chrome, false);
+  assert.equal(applyTaskEdits(old, { front: flagFront({}, { paused: false, keepSession: false, chrome: false }) }, { who: 'x' }).changed, false);
   // 偽の値（false）のまま外すなら変えない
   assert.deepEqual(flagFront({ paused: 'false', keep_session: 'no' }, { paused: false, keepSession: false }), { paused: 'false', keep_session: 'no' });
 });
