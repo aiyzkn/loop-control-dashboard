@@ -74,6 +74,9 @@ export function parseTask(path, text) {
     pausedRaw: fm.paused,
     keepSession: flagValue(fm.keep_session),
     keepSessionRaw: fm.keep_session,
+    // Claude in Chrome が要る（自動起動は、このタスクのためのセッションだけ --chrome で起こす。キットの kick.chrome）
+    chrome: flagValue(fm.chrome),
+    chromeRaw: fm.chrome,
     lastLogBy: lastLogAuthor(section(text, 'ログ')),
     lastLogText: lastLogEvent(section(text, 'ログ')),
     questions: parseQuestions(text),
