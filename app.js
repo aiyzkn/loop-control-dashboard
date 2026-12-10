@@ -18,6 +18,7 @@ import {
 } from './edit.js';
 import { OPEN_STATUSES, projectSummary, matrix, shade, squarify, dayWindow, ganttRows, createdSeries, ribbonLayout, cumulative,
   calendarDays, sumDays, gridCells, timeTicks, limitRows, usageWindows, nightSpans, SUN_PLACE } from './viz.js';
+import { TASK_STAGES, stageHint, taskStage, mergeQueue, MERGE_STEPS, mergeStep, currentItem, userWaits } from './flow.js';
 
 const CONFIG = {
   org: 'aiyzkn',                 // 所属を確かめる組織
@@ -150,6 +151,7 @@ async function load(token) {
   doneShown = DONE_PAGE;
   contribCache = null;    // GitHub の芝も、読み込みのたびに（ビジュアルの節を開いたときに）読み直す
   openPrsCache = null;    // 未マージの PR も、読み込みのたびに（節を開いたときに）読み直す
+  flowVerdicts.clear();   // マージの流れの承認の段で読んだ PR の状態も読み直す
   prStateCache = new Map();   // マージ待ちのタスクの PR の状態も、読み込みのたびに読み直す
   ctx = {
     token, login: me.login, branch, head,
@@ -354,7 +356,7 @@ function checkReviewPrs(tasks, projects) {
     }
   }
   if (changed && view) queueMicrotask(() => render(view));
-  else if (pending.length) Promise.allSettled(pending).then(() => { if (view) checkReviewPrs(view.tasks, view.projects); });
+  else if (pending.length) Promise.allSettled(pending).then(() => { if (view) { checkReviewPrs(view.tasks, view.projects); renderMergeFlow(view); } });
 }
 
 // 書き換えに、同じコミットで即時実行の依頼（state/kick/<ID>.json）を足す。足したら true
@@ -968,6 +970,7 @@ function render({ branch, tasks, pcs, inbox, projects, roster, archivedCount, ag
   $('charts').replaceChildren(
     el('div', { class: 'chart' }, el('h3', {}, '案件ごとのタスク'), projectBars(countByProject(open), projects, branch)),
     el('div', { class: 'chart' }, el('h3', {}, '直近 14 日の起票と完了（タスク ID の日付）'), dayChart(countByDay(paths, 14, now))),
+    el('div', { class: 'chart' }, el('h3', {}, '利用者の番の待ち時間（判断待ち・マージ待ち）'), waitChart(userWaits(open, now), branch)),
   );
 
   // ビジュアル（カード・マトリックス・ツリーマップ）
@@ -1052,7 +1055,7 @@ function render({ branch, tasks, pcs, inbox, projects, roster, archivedCount, ag
         const who = t.claimedBy || t.assignee;
         return el('tr', { class: 'st-' + t.status },
           el('td', {}, signal(taskSignal(t, now))),
-          el('td', {}, phaseBadge(t)),
+          el('td', {}, phaseBadge(t), stageBar(t, prs.length > 0)),
           el('td', { class: 'pr-' + t.priority }, PRIORITY_JA[t.priority] || t.priority),
           el('td', {}, link(p ? blobUrl(branch, p.path) : '', t.project)),
           el('td', {}, link(blobUrl(branch, t.path), t.title || t.id), el('div', { class: 'sub' }, t.id)),
@@ -1070,6 +1073,9 @@ function render({ branch, tasks, pcs, inbox, projects, roster, archivedCount, ag
 
   // マージ待ちのタスクの PR がすべてマージ済み・閉じたか（GitHub の画面でマージしたとき）。読み終えて変われば描き直す
   checkReviewPrs(tasks, projects);
+
+  // マージの流れ（マージ待ちの PR を、案件を横断して優先度の順に 1 件ずつ: レビュー → 承認 → マージ → 次へ）
+  renderMergeFlow({ tasks, projects, branch });
 
   // 未マージの PR（節を開いたときだけ読む）
   renderOpenPrs({ tasks, projects });
@@ -1748,6 +1754,135 @@ function editButton(t) {
   return b;
 }
 
+// ---- 流れ（段の帯）とマージの流れ ----
+
+// タスクの段の帯（起票 → 実装 → レビュー → マージ → 完了）。今いる段を強く、済んだ段を薄く塗る
+function stageBar(t, hasPr) {
+  const ph = taskPhase(t, runningTaskIds((view && view.pcs) || []));
+  const st = taskStage(t, ph, hasPr);
+  return el('ol', { class: 'flowbar mini-flow', 'aria-label': `段: ${TASK_STAGES[st.index]}${st.tag ? `（${st.tag}）` : ''}` },
+    ...TASK_STAGES.map((name, i) => el('li', {
+      class: i < st.index ? 'done' : i === st.index ? 'current' + (st.tag ? ' tagged' : '') : 'todo',
+      title: `${name}: ${stageHint(i)}${i === st.index && st.tag ? `（いまは${st.tag}）` : ''}`,
+    }, name)));
+}
+
+// このタブで進めたマージの流れ（PR の URL → { reviewed, approved, merged, label, mergedAt }）。タブを閉じると消える
+const FLOW_KEY = 'loop-control-dashboard.mergeflow';
+function flowProgress() { try { return JSON.parse(sessionStorage.getItem(FLOW_KEY) || '{}') || {}; } catch { return {}; } }
+function setFlowProgress(url, patch) {
+  const all = flowProgress();
+  all[url] = { ...(all[url] || {}), ...patch };
+  try { sessionStorage.setItem(FLOW_KEY, JSON.stringify(all)); } catch { }
+}
+let flowSelected = '';                // 利用者が選んだ PR（無ければ順番待ちの先頭）
+const flowVerdicts = new Map();       // PR の URL → readPullVerdict の結果（承認の段で読んだもの。読み込みのたびに消す）
+
+// PR の状態・検査・アカウントの書き込みの権限を読み、マージしてよいかを判定する（マージの流れの「承認」の段。openMerge と同じ読み方）
+async function readPullVerdict(x) {
+  const pr = parsePrUrl(x.url);
+  const api = `/repos/${pr.owner}/${pr.repo}`;
+  const [pull, repoInfo] = await Promise.all([gh(ctx.token, `${api}/pulls/${pr.number}`), gh(ctx.token, api, { allow404: true })]);
+  const info = pull.body;
+  const canPush = repoInfo.body && repoInfo.body.permissions ? !!repoInfo.body.permissions.push : undefined;
+  let checks = null;
+  if (!info.merged && info.head && info.head.sha) {
+    const sha = info.head.sha;
+    const [runs, status] = await Promise.all([
+      gh(ctx.token, `${api}/commits/${sha}/check-runs?per_page=100`, { allow404: true }).then((r) => (r.body ? r.body.check_runs : null)),
+      gh(ctx.token, `${api}/commits/${sha}/status`, { allow404: true }).then((r) => r.body),
+    ]);
+    checks = runs || status ? summarizeChecks(runs, status) : null;
+  }
+  return { info, checks, canPush, verdict: mergeVerdict(info, checks, { canPush, login: ctx.login, repo: `${pr.owner}/${pr.repo}` }) };
+}
+
+// マージの流れ: マージ待ち（review）のタスクの PR を、案件を横断して優先度の順に並べ、1 件ずつ レビュー → 承認 → マージ → 次へ と進める。
+// マージは openMerge（方法を選んで確かめる画面）で行う。マージすると、その PR は順番待ちから外れ、次の PR に進む
+function renderMergeFlow({ tasks, projects, branch }) {
+  const box = $('mergeFlow');
+  if (!box || !tasks || !ctx) return;
+  const prsOf = (t) => findPullRequests(t.refsText, (projects.get(t.project) || {}).repos || []).filter((x) => parsePrUrl(x.url));
+  const states = new Map([...prStateCache].filter(([, v]) => typeof v === 'string'));
+  const queue = mergeQueue(tasks, prsOf, states);
+  const prog = flowProgress();
+  const mergedHere = Object.values(prog).filter((p) => p.merged);
+  const doneNote = mergedHere.length ? el('p', { class: 'sub' }, `このタブでマージした PR: ${mergedHere.map((p) => p.label || '').filter(Boolean).join('、')}（${mergedHere.length} 件）`) : null;
+  if (!queue.length) {
+    box.replaceChildren(...[el('p', { class: 'note' }, 'マージ待ちの PR はありません。マージ待ち（review）のタスクの成果物・現在地に書かれた GitHub の PR を、案件を横断して優先度の順に 1 件ずつ並べます'), doneNote].filter(Boolean));
+    return;
+  }
+  const cur = currentItem(queue, flowSelected);
+  const p = prog[cur.url] || {};
+  const step = mergeStep(p);
+  const rerender = () => { if (view) renderMergeFlow(view); };
+  const steps = el('ol', { class: 'flowbar big-flow', 'aria-label': `マージの流れ: ${MERGE_STEPS[step]}` },
+    ...MERGE_STEPS.map((name, i) => el('li', { class: i < step ? 'done' : i === step ? 'current' : 'todo' }, `${i + 1}. ${name}`)));
+  const t = cur.task;
+  const head = el('div', { class: 'flow-head' },
+    el('div', {}, el('strong', {}, link(cur.url, cur.label)), ' ', el('span', { class: 'sub' }, `（${queue.indexOf(cur) + 1} / ${queue.length} 件目）`)),
+    el('div', { class: 'sub' }, el('span', { class: 'pr-' + t.priority }, PRIORITY_JA[t.priority] || t.priority), '・', t.project, '・', link(blobUrl(branch, t.path), t.title || t.id)));
+  const body = el('div', { class: 'flow-body' });
+  const skip = el('button', { type: 'button', class: 'mini' }, '飛ばして次へ');
+  skip.disabled = queue.length < 2;
+  skip.addEventListener('click', () => { const i = queue.indexOf(cur); flowSelected = queue[(i + 1) % queue.length].url; rerender(); });
+  if (step === 0) {
+    const diff = el('a', { href: `${cur.url}/files`, class: 'btn-link' }, '差分を GitHub で開く');
+    const ok = el('button', { type: 'button', class: 'primary' }, '確かめた（承認へ）');
+    ok.addEventListener('click', () => { setFlowProgress(cur.url, { reviewed: true, label: cur.label }); rerender(); });
+    body.append(el('p', {}, 'PR の変更（差分）を確かめます。確かめたら「確かめた」を押します'), el('div', { class: 'ops' }, diff, ok, skip));
+  } else if (step === 1) {
+    const v = flowVerdicts.get(cur.url);
+    const read = el('button', { type: 'button' }, v ? '読み直す' : '検査とマージできるかを読む');
+    read.addEventListener('click', async () => {
+      if (busy) return;
+      read.disabled = true; read.textContent = '読んでいます…';
+      try { flowVerdicts.set(cur.url, await readPullVerdict(cur)); }
+      catch (e) { flowVerdicts.set(cur.url, { error: e.status ? `読めません（${e.status}）。トークンの対象リポジトリと Pull requests の権限を確かめてください` : (e.message || String(e)) }); }
+      rerender();
+    });
+    const back = el('button', { type: 'button', class: 'mini' }, 'レビューに戻る');
+    back.addEventListener('click', () => { setFlowProgress(cur.url, { reviewed: false }); rerender(); });
+    body.append(el('p', {}, '検査の結果・マージできるか・書き込みの権限を読みます。問題が無ければ「承認する」でマージの段に進みます'));
+    if (v && v.error) body.append(el('p', { class: 'status error' }, v.error));
+    else if (v) {
+      if (v.info && v.info.merged) { prStateCache.set(cur.url, 'merged'); setFlowProgress(cur.url, { merged: true, label: cur.label }); queueMicrotask(rerender); }
+      const CHECK_JA = { success: '成功', failure: '失敗あり', pending: '終わっていない', none: '検査なし（または読めない）' };
+      body.append(el('p', { class: 'sub' }, `検査: ${v.checks ? CHECK_JA[v.checks.state] : CHECK_JA.none}・マージできるか: ${v.info.mergeable === true ? 'できる' : v.info.mergeable === false ? 'できない' : '計算中'}（${v.info.mergeable_state || '?'}）`),
+        el('p', { class: 'status' + (v.verdict.ok ? ' ok' : ' error') }, v.verdict.ok ? 'マージできます' : v.verdict.reasons.join(' / ')));
+    }
+    const approve = el('button', { type: 'button', class: 'primary' }, '承認する（マージへ）');
+    approve.disabled = !(v && v.verdict && v.verdict.ok);
+    approve.addEventListener('click', () => { setFlowProgress(cur.url, { approved: true }); rerender(); });
+    body.append(el('div', { class: 'ops' }, read, approve, back, skip));
+  } else {
+    const go = el('button', { type: 'button', class: 'primary' }, 'マージする（方法を選んで確かめる）');
+    go.addEventListener('click', () => openMerge(t, cur));
+    const back = el('button', { type: 'button', class: 'mini' }, '承認に戻る');
+    back.addEventListener('click', () => { setFlowProgress(cur.url, { approved: false }); rerender(); });
+    body.append(el('p', {}, 'マージの画面で方法を選んで「マージする」を押します。マージすると、この流れは次の PR に進みます（タスクのログにも残します）'),
+      el('div', { class: 'ops' }, go, back, skip));
+  }
+  const list = el('ol', { class: 'flow-queue' }, ...queue.map((q, i) => {
+    const qp = prog[q.url] || {};
+    const b = el('button', { type: 'button', class: 'mini' + (q === cur ? ' primary' : '') }, `${i + 1}. ${q.label}`);
+    b.addEventListener('click', () => { flowSelected = q.url; rerender(); });
+    return el('li', {}, b, ' ', el('span', { class: 'sub' }, `${MERGE_STEPS[mergeStep(qp)]}・${q.task.project}・${PRIORITY_JA[q.task.priority] || q.task.priority}`));
+  }));
+  box.replaceChildren(...[steps, head, body, el('h3', {}, '順番待ち（優先度 → 順 → 古い順）'), list, doneNote].filter(Boolean));
+}
+
+// 利用者の番の待ち時間（長い順に 10 件）。7 日以上は警告の色
+function waitChart(rows, branch) {
+  if (!rows.length) return el('p', { class: 'note' }, '判断待ち・マージ待ちのタスクはありません');
+  const top = rows.slice(0, 10);
+  const max = Math.max(...top.map((r) => r.days), 1);
+  return el('div', { class: 'wait-bars' }, ...top.map((r) => el('div', { class: 'wait-row' + (r.days >= 7 ? ' long' : '') },
+    el('span', { class: 'wait-name' }, link(blobUrl(branch, r.task.path), r.task.title || r.task.id)),
+    el('span', { class: 'wait-bar' }, el('i', { class: `w${Math.min(10, Math.max(1, Math.round((r.days / max) * 10)))}` })),
+    el('span', { class: 'wait-days' }, `${r.days < 1 ? '1 日未満' : `${Math.floor(r.days)} 日`}・${r.task.status === 'review' ? 'マージ待ち' : '判断待ち'}`))));
+}
+
 // ---- PR のマージ（GitHub の PR だけ） ----
 
 function mergeButton(t, x) {
@@ -1859,6 +1994,8 @@ async function openMerge(t, x) {
       catch (e) { logNote = `タスクのログには書けませんでした（${e.message}）。手で記録してください`; }
     } else logNote = '書き込みの権限が無いので、タスクのログには書いていません';
     busy = false; cancel.disabled = false;
+    prStateCache.set(x.url, 'merged');
+    setFlowProgress(x.url, { merged: true, label: x.label, mergedAt: new Date().toISOString() });
     msg.className = 'status ok';
     msg.textContent = `マージしました（${String(merged.sha || '').slice(0, 7)}）。${logNote}`;
     go.remove();
