@@ -130,6 +130,20 @@ export function prsFinished(states) {
   return xs.length > 0 && xs.every((x) => x === 'merged' || x === 'closed');
 }
 
+// タスクの表の PR の欄に出すもの（20261211-dashboard-compact-rows）。マージ済み・閉じたものは行に出さず数だけ返す。
+// stateOf(url) は 'open' | 'merged' | 'closed' | undefined（まだ読んでいない・GitLab など）。読めていないものは出す。
+// limit を超えた分は rest に数える（詳細のダイアログで全部を見る）
+export function compactPrs(prs, stateOf = () => undefined, limit = 2) {
+  const live = [];
+  let done = 0;
+  for (const x of prs || []) {
+    const st = stateOf(x.url);
+    if (st === 'merged' || st === 'closed') done++;
+    else live.push(x);
+  }
+  return { shown: live.slice(0, limit), rest: Math.max(0, live.length - limit), done };
+}
+
 // running: この PC で手を動かしているセッションが担当しているタスクの ID の集まり（PC の状況の running から作る）
 export function taskPhase(t, running = new Set()) {
   const s = t.status;

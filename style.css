@@ -498,3 +498,15 @@ div.ops { display: flex; flex-wrap: wrap; gap: 4px; }
 .sleep-state { margin-bottom: .25em; }
 .sleep-state.ss-sleeping strong { color: var(--muted, #667); }
 .sleep-state.ss-pending strong { color: var(--warn, #b26b00); }
+
+/* タスクの表を詰める（20261211-dashboard-compact-rows）。現在地は 2 行で切り、全文は title と「詳細」のダイアログ */
+#tasks .progress-cell { min-width: 16em; max-width: 34em; }
+#tasks .clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+#tasks .clamp .sub { display: inline; }
+#tasks .clamp .sub::before { content: ' '; }
+#tasks .task-cell { min-width: 14em; }
+#tasks ul.prs { margin: 0; }
+.dlg-body p.pre { white-space: pre-wrap; margin: .25em 0 .75em; }
+#tasks .ops { flex-direction: row; flex-wrap: nowrap; gap: .25em; }
+#tasks .task-cell { min-width: 22em; }
+#tasks td { padding-top: .35em; padding-bottom: .35em; }
