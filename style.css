@@ -493,3 +493,8 @@ div.ops { display: flex; flex-wrap: wrap; gap: 4px; }
 .wait-bar i.w1 { width: 10%; } .wait-bar i.w2 { width: 20%; } .wait-bar i.w3 { width: 30%; } .wait-bar i.w4 { width: 40%; } .wait-bar i.w5 { width: 50%; }
 .wait-bar i.w6 { width: 60%; } .wait-bar i.w7 { width: 70%; } .wait-bar i.w8 { width: 80%; } .wait-bar i.w9 { width: 90%; } .wait-bar i.w10 { width: 100%; }
 @media (max-width: 640px) { .big-flow li { font-size: 12px; } .mini-flow { max-width: 100%; } }
+
+/* PC のいまのスリープの状態（sleepState）。スリープ中は落ち着いた色、予定は注意の色 */
+.sleep-state { margin-bottom: .25em; }
+.sleep-state.ss-sleeping strong { color: var(--muted, #667); }
+.sleep-state.ss-pending strong { color: var(--warn, #b26b00); }
