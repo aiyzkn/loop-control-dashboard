@@ -53,3 +53,29 @@ test('sleepView は寝た後に取った利用率を「寝る前の値ではな�
   const w = sleepView({ ...base, usageBefore: { capturedAt: '2026-12-10T16:00:00+09:00', fiveHour: { usedPercentage: 12.5 } } });
   assert.equal(w.usage, '5 時間 12.5%・週 ?');
 });
+
+test('sleepStateView: スリープ中・予定・予定を過ぎた・起きた後', async () => {
+  const { sleepStateView } = await import('../parse.js');
+  const now = Date.parse('2026-12-12T10:00:00+09:00');
+  assert.equal(sleepStateView({}, now), null);
+  const s = sleepStateView({ sleepState: { state: 'sleeping', since: '2026-12-12T09:30:00+09:00', via: 'sleep-prompt' } }, now);
+  assert.equal(s.kind, 'sleeping');
+  assert.equal(s.text, 'スリープ中（2026-12-12 09:30 から）');
+  // 戻った記録（lastSleep.wokeAt）が入った時刻より後なら、もう起きている
+  assert.equal(sleepStateView({ sleepState: { state: 'sleeping', since: '2026-12-12T09:30:00+09:00' }, lastSleep: { sleptAt: '2026-12-12T09:30:05+09:00', wokeAt: '2026-12-12T09:55:00+09:00' } }, now), null);
+  // 前のスリープの記録（入る前に戻ったもの）なら、まだスリープ中
+  assert.equal(sleepStateView({ sleepState: { state: 'sleeping', since: '2026-12-12T09:30:00+09:00' }, lastSleep: { sleptAt: '2026-12-11T21:00:00+09:00', wokeAt: '2026-12-11T23:00:00+09:00' } }, now).kind, 'sleeping');
+  assert.equal(sleepStateView({ sleepState: { state: 'pending', plannedAt: '2026-12-12T10:02:00+09:00' } }, now).text, 'スリープの予定 2026-12-12 10:02');
+  assert.match(sleepStateView({ sleepState: { state: 'pending', plannedAt: '2026-12-12T09:50:00+09:00' } }, now).text, /予定を過ぎた/);
+  assert.match(sleepStateView({ sleepState: { state: 'pending' } }, now).text, /自動ではスリープしない/);
+});
+
+test('nextWakeView: 先の時刻だけ。タスク名を日本語にする', async () => {
+  const { nextWakeView } = await import('../parse.js');
+  const now = Date.parse('2026-12-12T10:00:00+09:00');
+  assert.equal(nextWakeView({}, now), null);
+  assert.equal(nextWakeView({ nextWake: { at: '2026-12-12T09:00:00+09:00', task: 'AutoLoopKickCheck' } }, now), null);
+  const v = nextWakeView({ nextWake: { at: '2026-12-12T15:00:00+09:00', task: 'AutoLoopKickCheck' } }, now);
+  assert.equal(v.label, '確認の復帰');
+  assert.equal(nextWakeView({ nextWake: { at: '2026-12-12T15:00:00+09:00', task: 'ClaudeAutoResumeGlobal-Wake' } }, now).label, '上限の解除の復帰');
+});

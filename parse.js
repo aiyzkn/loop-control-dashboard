@@ -567,6 +567,41 @@ export function sleepView(s) {
   };
 }
 
+// スリープの予定・入った時刻（PC の状況の sleepState。キットの pc-sleep-note.ps1 が、上限のスリープの確認の画面〈pending〉・
+// スリープの直前〈sleeping〉に書く。起きたあとの見回りが消す）。返すのは null（印なし・起きた後）か { kind, text, sub }。
+// sleeping でも、lastSleep の戻った時刻（wokeAt）が入った時刻（since）より後なら、もう起きている（見回りが印を消す前）ので null
+export function sleepStateView(p, now = Date.now()) {
+  const st = p && p.sleepState;
+  if (!st || typeof st !== 'object') return null;
+  const via = st.via ? `（${st.via}${st.reason ? `・${st.reason}` : ''}）` : (st.reason ? `（${st.reason}）` : '');
+  if (st.state === 'sleeping') {
+    const since = Date.parse(st.since);
+    const woke = Date.parse(p.lastSleep && p.lastSleep.wokeAt);
+    if (!Number.isNaN(since) && !Number.isNaN(woke) && woke > since) return null;
+    return { kind: 'sleeping', text: `スリープ中（${st.since ? absText(st.since) : '時刻不明'} から）`, sub: `入る前に PC が書いた印${via}` };
+  }
+  if (st.state === 'pending') {
+    const t = Date.parse(st.plannedAt);
+    if (Number.isNaN(t)) return { kind: 'pending', text: 'スリープの確認中（自動ではスリープしない）', sub: `確認の画面を出している${via}` };
+    if (t > now) return { kind: 'pending', text: `スリープの予定 ${absText(st.plannedAt)}`, sub: `確認の画面で応答が無ければ、この時刻にスリープする${via}` };
+    return { kind: 'pending', text: `スリープの予定を過ぎた（${absText(st.plannedAt)}）`, sub: `スリープした・キャンセルした印がまだ届いていない${via}` };
+  }
+  return null;
+}
+
+// 次に PC を起こすタスク（PC の状況の nextWake: { at, task }。キットの Get-NextWakeInfo）。先の時刻のときだけ { at, task, label }、ほかは null
+export const WAKE_TASK_JA = {
+  'ClaudeAutoResumeGlobal-Wake': '上限の解除の復帰',
+  AutoLoopKickWeekly: '週次の起動',
+  AutoLoopKickCheck: '確認の復帰',
+};
+export function nextWakeView(p, now = Date.now()) {
+  const w = p && p.nextWake;
+  const t = Date.parse(w && w.at);
+  if (Number.isNaN(t) || t <= now) return null;
+  return { at: w.at, task: w.task || '', label: WAKE_TASK_JA[w.task] || w.task || '復帰のタスク' };
+}
+
 // ---- 依存（depends）とアーカイブ（archived）。キットの AutoLoop.psm1（ConvertFrom-DependsText・Get-DependencyState）と同じ書式・判定 ----
 // 先頭の 1 行: depends: <先行|後続> <全て|1つでも> <着手|完了> → <開始|完了>: <ID>, <ID> ; <次の規則>（英語 pred|succ all|any start|done -> start|done も読む）
 export const DEP_JA = {

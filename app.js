@@ -6,7 +6,7 @@
 import {
   parseTask, sortTasks, parseInbox, pickFiles, ageText, isOrgMember,
   parseProject, parseRoster, findPullRequests, taskSignal, pcSignal, overallSignal,
-  countByProject, countByDay, doneRatio, absText, usageView, nextResume, sleepView,
+  countByProject, countByDay, doneRatio, absText, usageView, nextResume, sleepView, sleepStateView, nextWakeView,
   taskPhase, runningTaskIds, PHASE_JA, PHASE_TURN, questionState, autoReloadHold, AUTO_RELOAD_MINUTES, reviewPrItems, prMergeOrder, prsFinished,
   DEP_JA, parseDepends, dependsText, dependencyState, dependencyIndex, dependents, dependencyCycles,
 } from './parse.js';
@@ -1008,8 +1008,13 @@ function render({ branch, tasks, pcs, inbox, projects, roster, archivedCount, ag
   // 直近のスリープ（lastSleep）。理由がアイドル（スリープを止める要求が無かった）なら注意の色にする
   const sleepCell = (p) => {
     const v = sleepView(p.lastSleep);
-    if (!v) return el('td', { title: 'この PC では直近のスリープを記録していない（キットの kick-poll.ps1 が lastSleep を書く）' }, el('span', { class: 'sub' }, '—'));
+    // いまの状態（スリープ中・スリープの予定。sleepState）を先頭に出す
+    const st = sleepStateView(p, now);
+    const head = st ? el('div', { class: `sleep-state ss-${st.kind}`, title: st.sub }, el('strong', {}, st.text)) : null;
+    if (!v) return el('td', { title: 'この PC では直近のスリープを記録していない（キットの kick-poll.ps1 が lastSleep を書く）' }, head, el('span', { class: 'sub' }, '—'));
     return el('td', { class: v.idle ? 'warn' : '', title: v.reasonNote },
+      head,
+      head ? el('div', { class: 'sub' }, '直近:') : null,
       `${v.slept} → ${v.woke || '（戻った記録なし）'}`,
       el('div', { class: 'sub' }, [v.length, v.reason].filter(Boolean).join('・')),
       v.wake ? el('div', { class: 'sub' }, `戻し方: ${v.wake}`) : null,
@@ -1017,9 +1022,13 @@ function render({ branch, tasks, pcs, inbox, projects, roster, archivedCount, ag
       v.usageNote ? el('div', { class: 'sub warn' }, v.usageNote) : null);
   };
   // 次の復帰（上限の解除）: 復帰タスクの次の実行、無ければセッションの記録の上限の解除。どちらも無ければ「なし」
+  // 次の復帰: PC を起こすタスクのうち次に動くもの（nextWake。上限の解除・週次・確認の復帰）。上限の解除待ちは別に添える
   const resumeCell = (p) => {
+    const w = nextWakeView(p, now);
     const r = nextResume(p, now);
-    if (!r) return el('td', {}, el('span', { class: 'sub' }, 'なし'), el('div', { class: 'sub' }, '上限の解除待ちは無い'));
+    const limitLine = r ? el('div', { class: 'sub' }, `上限の解除: ${absText(r.at)}（${r.kind === 'wake' ? '復帰タスク' : 'セッションの記録'}）`) : el('div', { class: 'sub' }, '上限の解除待ちは無い');
+    if (w) return el('td', { title: w.task }, `${absText(w.at)}（${ageText(w.at)}）`, el('div', { class: 'sub' }, w.label), limitLine);
+    if (!r) return el('td', {}, el('span', { class: 'sub' }, 'なし'), limitLine);
     return el('td', {}, `${absText(r.at)}（${ageText(r.at)}）`, el('div', { class: 'sub' }, r.kind === 'wake' ? '復帰タスク' : 'セッションの記録の上限の解除'));
   };
 
@@ -1051,7 +1060,7 @@ function render({ branch, tasks, pcs, inbox, projects, roster, archivedCount, ag
       );
     });
     pcBody.replaceChildren(el('table', {},
-      el('thead', {}, el('tr', {}, ...['信号', 'エージェント / PC', '5 時間の利用', '週の利用', '最後の確認', '直近のスリープ', '判断', 'セッション', '次の復帰（上限の解除）', '次の週次の起動', '前に起こした', '即時実行'].map((h) => el('th', {}, h)))),
+      el('thead', {}, el('tr', {}, ...['信号', 'エージェント / PC', '5 時間の利用', '週の利用', '最後の確認', 'スリープ（いま・直近）', '判断', 'セッション', '次の復帰', '次の週次の起動', '前に起こした', '即時実行'].map((h) => el('th', {}, h)))),
       el('tbody', {}, ...rows)), limitBlock({ pcs, roster, now }));
   }
 
