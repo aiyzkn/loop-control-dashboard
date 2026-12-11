@@ -179,6 +179,12 @@ export function commitMessage(login, action, ids = []) {
 // 書き込みの前の確かめ。changes = [{ path, overwrite? }]、treeEntries = 最新の tree（[{ path, sha }]）、blobs = 読んだ時点の Map(path → sha)。
 // 読んだ時点から blob が変わった（ほかで書き換えられた・作られた・消された）ファイルの path を返す。
 // overwrite の付いたもの（中身をすべてこのページが決めるファイル。即時実行の依頼）は比べない
+// 確認の画面の items（{ path, after, remove, overwrite }）を、コミットに使う changes に直す。
+// remove の項目は content を null にする（Git Data API で消す）。after の '' のまま送ると、消さずに空のファイルを残す（2026-12-11 に「戻す」で起きた）
+export function changesFromItems(items) {
+  return items.map((it) => ({ path: it.path, content: it.remove ? null : it.after, overwrite: !!it.overwrite }));
+}
+
 export function staleChanges(changes, treeEntries, blobs) {
   const sha = new Map((treeEntries || []).map((e) => [e.path, e.sha]));
   return changes.filter((c) => !c.overwrite && sha.get(c.path) !== blobs.get(c.path)).map((c) => c.path);
