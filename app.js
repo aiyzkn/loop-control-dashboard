@@ -14,7 +14,7 @@ import {
   PRIORITIES, STATUSES, STAGES, staleChanges, kickRequestPath, kickRequest, applyTaskEdits, flagFront, planReorder, priorityColumns, lineDiff, commitMessage, isoLocal,
   MERGE_METHODS, parsePrUrl, summarizeChecks, mergeVerdict, githubRepos, taskForPr,
   normalizeSlug, newTaskId, inboxEntry, appendToInbox, renderTask,
-  tasksPathOf, reopenTask, addendumOnly, copyRequest, linkSegments, withPrNotes,
+  tasksPathOf, reopenTask, addendumOnly, copyRequest, linkSegments, withPrNotes, changesFromItems,
 } from './edit.js';
 import { OPEN_STATUSES, projectSummary, matrix, shade, squarify, dayWindow, ganttRows, createdSeries, ribbonLayout, cumulative,
   calendarDays, sumDays, gridCells, timeTicks, limitRows, usageWindows, nightSpans, SUN_PLACE } from './viz.js';
@@ -269,7 +269,7 @@ async function commitChanges(changes, message) {
 
 // 送る（確認の画面から、または並べ替えで確認を省いたとき）。成功したら手元に反映して描き直す（全体は読み直さない）
 async function sendChanges(items, message) {
-  const changes = items.map((it) => ({ path: it.path, content: it.after, overwrite: !!it.overwrite }));
+  const changes = changesFromItems(items);
   const commit = await commitChanges(changes, message);
   await applyLocal(changes, commit);
   setStatus(`書き込みました（${commit.sha.slice(0, 7)}・${new Date().toLocaleTimeString()}）。ほかの変更は「読み直す」で取り込みます`, 'ok');

@@ -109,3 +109,17 @@ test('copyRequest: CRLF・節が無いときも動く', () => {
   assert.equal(copyRequest('---\nid: y\nstage: odd\n---\n').body, '元: y');
   assert.equal(copyRequest('---\nid: y\nstage: odd\n---\n').stage, 'propose');
 });
+
+test('戻す: 消す項目（remove）は content を null にして送る（空のファイルを残さない）', async () => {
+  const { changesFromItems } = await import('../edit.js');
+  const c = changesFromItems([
+    { path: 'projects/p/archive/20261211-a.md', before: 'x', after: '', remove: true },
+    { path: 'projects/p/tasks/20261211-a.md', before: '', after: 'y' },
+    { path: 'inbox.md', before: 'a', after: 'b', overwrite: true },
+  ]);
+  assert.deepEqual(c, [
+    { path: 'projects/p/archive/20261211-a.md', content: null, overwrite: false },
+    { path: 'projects/p/tasks/20261211-a.md', content: 'y', overwrite: false },
+    { path: 'inbox.md', content: 'b', overwrite: true },
+  ]);
+});
