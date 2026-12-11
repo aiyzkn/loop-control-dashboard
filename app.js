@@ -7,7 +7,7 @@ import {
   parseTask, sortTasks, parseInbox, pickFiles, ageText, isOrgMember,
   parseProject, parseRoster, findPullRequests, taskSignal, pcSignal, overallSignal,
   countByProject, countByDay, doneRatio, absText, usageView, nextResume, sleepView, sleepStateView, nextWakeView,
-  taskPhase, runningTaskIds, PHASE_JA, PHASE_TURN, questionState, autoReloadHold, AUTO_RELOAD_MINUTES, reviewPrItems, prMergeOrder, prsFinished,
+  taskPhase, runningTaskIds, PHASE_JA, PHASE_TURN, questionState, autoReloadHold, AUTO_RELOAD_MINUTES, reviewPrItems, prMergeOrder, prsFinished, compactPrs,
   DEP_JA, parseDepends, dependsText, dependencyState, dependencyIndex, dependents, dependencyCycles,
 } from './parse.js';
 import {
@@ -328,6 +328,21 @@ const WHO = () => `dashboard:${ctx.login}`;
 // （t.prsFinished。値の status は書き換えない。書き換えは利用者が「Claude に戻す」で行う。PC の kick.ps1 も同じ状態を検知してセッションを起こす）。
 // GitHub の PR だけを読む（GitLab の MR を含むタスクは対象にしない）。読んだ状態は読み込みのたびに捨てる
 let prStateCache = new Map();   // PR の URL → 'open' | 'merged' | 'closed'、読んでいる間は Promise
+function fetchPrState(u) {
+  const pr = parsePrUrl(u);
+  const job = gh(ctx.token, `/repos/${pr.owner}/${pr.repo}/pulls/${pr.number}`, { allow404: true })
+    .then((res) => { const b = res.body; prStateCache.set(u, b ? (b.merged ? 'merged' : b.state === 'open' ? 'open' : 'closed') : 'open'); })
+    .catch(() => { prStateCache.set(u, 'open'); });   // 読めなければマージ待ちのまま
+  prStateCache.set(u, job);
+  return job;
+}
+const prStateOf = (u) => { const v = prStateCache.get(u); return typeof v === 'string' ? v : undefined; };
+// タスクの表の PR（GitHub のもの）の状態を読む。新しく読んだものがあれば、読み終わってから 1 回だけ描き直す（マージ済みを行から外すため）
+function loadTaskPrStates(urls) {
+  if (!ctx || !ctx.token) return;
+  const jobs = [...new Set(urls)].filter((u) => parsePrUrl(u) && !prStateCache.has(u)).map(fetchPrState);
+  if (jobs.length) Promise.allSettled(jobs).then(() => { if (view) render(view); });
+}
 function checkReviewPrs(tasks, projects) {
   if (!ctx || !ctx.token) return;
   let changed = false;
@@ -347,12 +362,7 @@ function checkReviewPrs(tasks, projects) {
       const cur = prStateCache.get(u);
       if (cur instanceof Promise) { pending.push(cur); continue; }
       if (cur) continue;
-      const pr = parsePrUrl(u);
-      const job = gh(ctx.token, `/repos/${pr.owner}/${pr.repo}/pulls/${pr.number}`, { allow404: true })
-        .then((res) => { const b = res.body; prStateCache.set(u, b ? (b.merged ? 'merged' : b.state === 'open' ? 'open' : 'closed') : 'open'); })
-        .catch(() => { prStateCache.set(u, 'open'); });   // 読めなければマージ待ちのまま
-      prStateCache.set(u, job);
-      pending.push(job);
+      pending.push(fetchPrState(u));
     }
   }
   if (changed && view) queueMicrotask(() => render(view));
@@ -968,9 +978,10 @@ function render({ branch, tasks, pcs, inbox, projects, roster, archivedCount, ag
 
   // グラフ
   $('charts').replaceChildren(
+    // 並び: 利用者が動けば縮むもの（待ち時間）→ いまの量（案件ごと）→ 流れ（14 日）
+    el('div', { class: 'chart' }, el('h3', {}, '利用者の番の待ち時間（判断待ち・マージ待ち）'), waitChart(userWaits(open, now), branch)),
     el('div', { class: 'chart' }, el('h3', {}, '案件ごとのタスク'), projectBars(countByProject(open), projects, branch)),
     el('div', { class: 'chart' }, el('h3', {}, '直近 14 日の起票と完了（タスク ID の日付）'), dayChart(countByDay(paths, 14, now))),
-    el('div', { class: 'chart' }, el('h3', {}, '利用者の番の待ち時間（判断待ち・マージ待ち）'), waitChart(userWaits(open, now), branch)),
   );
 
   // ビジュアル（カード・マトリックス・ツリーマップ）
@@ -1066,27 +1077,36 @@ function render({ branch, tasks, pcs, inbox, projects, roster, archivedCount, ag
 
   // タスク
   const taskBody = $('tasks');
+  const allPrUrls = [];
   if (open.length === 0) taskBody.replaceChildren(el('p', { class: 'note' }, '進行中・待ちのタスクはありません'));
   else {
     taskBody.replaceChildren(el('table', {},
-      el('thead', {}, el('tr', {}, ...['信号', '状態', '優先', '案件', 'タスク', '段階', '担当', 'PR / MR', '現在地', ...(ctx.canWrite ? ['操作'] : [])].map((h) => el('th', {}, h)))),
+      // 列の順: 目で追う順（信号 → いまの状態 → 優先 → 何のタスクか → 誰が → どこまで → PR → 操作）。案件・段階・ID はタスクの欄の 2 行目にまとめた。
+      // 行は 2〜3 行の高さに抑え（現在地は 2 行で切る）、全文と PR のすべては「詳細」のダイアログで見る
+      el('thead', {}, el('tr', {}, ...['信号', '状態', '優先', 'タスク', '担当', '現在地', '未マージの PR / MR', '操作'].map((h) => el('th', {}, h)))),
       el('tbody', {}, ...open.map((t) => {
         const p = projects.get(t.project);
         const prs = findPullRequests(t.refsText, p ? p.repos : []);
+        allPrUrls.push(...prs.map((x) => x.url));
+        const c = compactPrs(prs, prStateOf);
         const who = t.claimedBy || t.assignee;
+        const detail = el('button', { type: 'button', class: 'mini', title: '現在地の全文と、PR / MR のすべてを見る' }, '詳細');
+        detail.addEventListener('click', () => openTaskDetail(t, prs, p, branch));
+        const progress = [t.progress, t.next ? '次: ' + t.next : ''].filter(Boolean).join('\n');
         return el('tr', { class: 'st-' + t.status },
           el('td', {}, signal(taskSignal(t, now))),
           el('td', {}, phaseBadge(t), stageBar(t, prs.length > 0)),
           el('td', { class: 'pr-' + t.priority }, PRIORITY_JA[t.priority] || t.priority),
-          el('td', {}, link(p ? blobUrl(branch, p.path) : '', t.project)),
-          el('td', {}, link(blobUrl(branch, t.path), t.title || t.id), el('div', { class: 'sub' }, t.id)),
-          el('td', {}, t.stage),
+          el('td', { class: 'task-cell' }, link(blobUrl(branch, t.path), t.title || t.id),
+            el('div', { class: 'sub' }, link(p ? blobUrl(branch, p.path) : '', t.project), ` ・ ${t.stage || ''} ・ ${t.id}`)),
           el('td', {}, agentLink(who, roster, branch, files), el('div', { class: 'sub' }, t.heartbeatAt ? '印 ' + ageText(t.heartbeatAt) : '')),
-          el('td', {}, prs.length ? el('ul', { class: 'prs' }, ...prs.map((x) => el('li', {}, link(x.url, x.label), parsePrUrl(x.url) ? mergeButton(t, x) : null))) : el('span', { class: 'sub' }, '—')),
-          el('td', {}, t.progress, el('div', { class: 'sub' }, t.next ? '次: ' + t.next : '')),
-          ctx.canWrite ? el('td', {}, el('div', { class: 'ops' }, editButton(t), copyButton(t, () => ctx.texts.get(t.path)))) : null);
+          el('td', { class: 'progress-cell' }, progress ? el('div', { class: 'clamp', title: progress }, t.progress, t.next ? el('div', { class: 'sub' }, '次: ' + t.next) : null) : el('span', { class: 'sub' }, '—')),
+          el('td', {}, c.shown.length ? el('ul', { class: 'prs' }, ...c.shown.map((x) => el('li', {}, link(x.url, x.label), parsePrUrl(x.url) ? mergeButton(t, x) : null))) : el('span', { class: 'sub' }, prs.length ? 'なし' : '—'),
+            (c.rest || c.done) ? el('div', { class: 'sub' }, [c.rest ? `ほか ${c.rest} 件` : '', c.done ? `マージ済み・閉じた ${c.done} 件` : ''].filter(Boolean).join('・')) : null),
+          el('td', {}, el('div', { class: 'ops' }, detail, ctx.canWrite ? editButton(t) : null, ctx.canWrite ? copyButton(t, () => ctx.texts.get(t.path)) : null)));
       })),
     ));
+    loadTaskPrStates(allPrUrls);
   }
 
   // 並べ替え
@@ -1905,6 +1925,26 @@ function waitChart(rows, branch) {
 }
 
 // ---- PR のマージ（GitHub の PR だけ） ----
+
+// タスクの詳細: 現在地・次の一手の全文と、PR / MR のすべて（状態つき。マージ済みも）。表の行を短くした分をここで見る
+function openTaskDetail(t, prs, p, branch) {
+  const dlg = $('dialog');
+  const stateJa = { open: '未マージ', merged: 'マージ済み', closed: '閉じた' };
+  const close = el('button', { type: 'button' }, '閉じる');
+  close.addEventListener('click', () => dlg.close());
+  dlg.replaceChildren(
+    el('div', { class: 'dlg-head' }, el('h2', {}, t.title || t.id), closeX(dlg)),
+    el('div', { class: 'dlg-body' },
+      el('p', { class: 'sub' }, link(blobUrl(branch, t.path), t.path), ` ・ ${PRIORITY_JA[t.priority] || t.priority || ''} ・ ${t.stage || ''}`),
+      el('h3', {}, '現在地'), el('p', { class: 'pre' }, t.progress || '—'),
+      el('h3', {}, '次の一手'), el('p', { class: 'pre' }, t.next || '—'),
+      el('h3', {}, `PR / MR（${prs.length}）`),
+      prs.length ? el('ul', { class: 'prs' }, ...prs.map((x) => el('li', {}, link(x.url, x.label), ' ',
+        el('span', { class: 'sub' }, stateJa[prStateOf(x.url)] || (parsePrUrl(x.url) ? '状態を読んでいない' : '')),
+        parsePrUrl(x.url) && !['merged', 'closed'].includes(prStateOf(x.url)) ? mergeButton(t, x) : null))) : el('p', { class: 'sub' }, 'なし')),
+    el('div', { class: 'dlg-actions' }, close));
+  if (!dlg.open) dlg.showModal();
+}
 
 function mergeButton(t, x) {
   const b = el('button', { type: 'button', class: 'mini', title: `${x.label} の状態を見て、マージする`, 'aria-label': `${x.label} の状態を見る` }, '状態・マージ');
