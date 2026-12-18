@@ -8,13 +8,14 @@ import {
   parseProject, parseRoster, findPullRequests, taskSignal, pcSignal, overallSignal,
   countByProject, countByDay, doneRatio, absText, usageView, nextResume, sleepView, sleepStateView, nextWakeView,
   taskPhase, runningTaskIds, PHASE_JA, PHASE_TURN, questionState, autoReloadHold, AUTO_RELOAD_MINUTES, reviewPrItems, prMergeOrder, prsFinished, compactPrs,
-  DEP_JA, parseDepends, dependsText, dependencyState, dependencyIndex, dependents, dependencyCycles,
+  DEP_JA, parseDepends, dependsText, dependencyState, dependencyIndex, dependents, dependencyCycles, parsePause,
 } from './parse.js';
 import {
   PRIORITIES, STATUSES, STAGES, staleChanges, kickRequestPath, kickRequest, applyTaskEdits, flagFront, planReorder, priorityColumns, lineDiff, commitMessage, isoLocal,
   MERGE_METHODS, parsePrUrl, summarizeChecks, mergeVerdict, githubRepos, taskForPr,
   normalizeSlug, newTaskId, inboxEntry, appendToInbox, renderTask,
   tasksPathOf, reopenTask, addendumOnly, copyRequest, linkSegments, withPrNotes, changesFromItems,
+  PAUSE_PATH, pauseUntil, pauseFile,
 } from './edit.js';
 import { OPEN_STATUSES, projectSummary, matrix, shade, squarify, dayWindow, ganttRows, createdSeries, ribbonLayout, cumulative,
   calendarDays, sumDays, gridCells, timeTicks, limitRows, usageWindows, nightSpans, SUN_PLACE } from './viz.js';
@@ -140,6 +141,8 @@ async function load(token) {
     files.inbox ? read(files.inbox) : Promise.resolve(''),
     files.roster ? read(files.roster) : Promise.resolve(''),
   ]);
+  // エージェントの一時停止（state/pause.json。無ければ止めていない）
+  const pauseText = entries.some((e) => e.type === 'blob' && e.path === PAUSE_PATH) ? await read(PAUSE_PATH) : '';
   const projects = new Map(files.projects.map((p, i) => { const x = parseProject(p, projectTexts[i]); return [x.id, x]; }));
   const tasks = sortTasks(files.tasks.map((p, i) => parseTask(p, taskTexts[i])));
   const pcs = pcTexts.map((t, i) => { try { return JSON.parse(t); } catch { return { agentId: files.pcs[i], error: '読めない' }; } });
@@ -164,7 +167,7 @@ async function load(token) {
     projectIds: [...projects.keys()].sort(),
   };
   view = {
-    branch, tasks, pcs, inbox, projects, roster,
+    branch, tasks, pcs, inbox, projects, roster, pauseText,
     archivedCount: files.archived.length,
     agedCount: (files.aged || []).length,
     paths: entries.filter((e) => e.type === 'blob').map((e) => e.path),
@@ -187,6 +190,7 @@ async function applyLocal(changes, commit) {
   let now = null;
   try { now = new Map(((await gh(ctx.token, `${REPO()}/git/trees/${commit.tree}?recursive=1`)).body.tree || []).map((e) => [e.path, e.sha])); } catch { }
   for (const c of changes) {
+    if (c.path === PAUSE_PATH) view.pauseText = c.content || '';   // エージェントの一時停止の設定・解除
     if (c.content === null) {
       // 消したファイル（archive/ から tasks/ へ戻したときの、元の archive/ のファイル）
       ctx.blobs.delete(c.path);
@@ -388,6 +392,80 @@ function requestKick(agentId, task = '', { back } = {}) {
     back,
     note: `${agentId} の PC が、${task ? `タスク ${task} を先に再開・着手する` : '/auto-loop next を行う'}セッションを起こします。PC は 3 分ごとに見に行くので、起きるまで最大で 3 分と少しかかります。ほかのセッションが手を動かしている・上限の解除待ちのときは、空くまで待ちます（依頼は残ります）。結果は「PC」の表の「即時実行」に出ます`,
   });
+}
+
+// ---- エージェントの一時停止（state/pause.json。キットの pause.ps1 と同じ。20261218-claude-usage-pause） ----
+// 止めている間の帯と、設定・解除のボタン。期限までは、キットが Claude を起こす動き（自動起動・即時実行・上限からの再開・クラウドの起票）が止まる
+const PAUSE_EFFECT = '止めている間は、PC の自動起動（ログオン・スリープ解除・一定間隔・週の解除時刻・確認の復帰）、「いま実行」「このタスクを実行」、上限からの自動再開（auto-resume-global）、クラウドの起票・マージ待ちの確認が動きません。いま動いているセッションと、手で開いたセッションは止めません。期限を過ぎると、自動で元に戻ります。PC には、見回り（3 分ごと）で届きます';
+function renderPause(p, text) {
+  const box = $('pauseBar');
+  if (!box) return;
+  const canWrite = ctx && ctx.canWrite;
+  const when = (iso) => { const t = Date.parse(iso); return Number.isNaN(t) ? iso : new Date(t).toLocaleString(); };
+  if (p.active) {
+    const off = canWrite ? el('button', { type: 'button', class: 'mini primary' }, '一時停止を解除') : null;
+    if (off) off.addEventListener('click', () => clearPause(text));
+    const change = canWrite ? el('button', { type: 'button', class: 'mini' }, '期限を変える') : null;
+    if (change) change.addEventListener('click', () => openPauseDialog(text));
+    box.replaceChildren(el('div', { class: 'pause-bar active', role: 'status' },
+      el('strong', {}, 'エージェントの一時停止中'),
+      el('span', {}, p.indefinite ? '（期限なし。解除するまで）' : `（${when(p.until)} まで）`),
+      p.by ? el('span', { class: 'sub' }, ` ${p.by} が設定`) : null,
+      p.reason ? el('span', { class: 'sub' }, `。理由: ${p.reason}`) : null,
+      el('div', { class: 'sub' }, PAUSE_EFFECT), el('div', { class: 'pause-actions' }, off, change)));
+    box.hidden = false;
+    return;
+  }
+  if (!canWrite) { box.replaceChildren(); box.hidden = true; return; }
+  const on = el('button', { type: 'button', class: 'mini' }, 'エージェントを一時停止…');
+  on.addEventListener('click', () => openPauseDialog(text));
+  box.replaceChildren(el('div', { class: 'pause-bar' }, on,
+    p.expired ? el('span', { class: 'sub' }, ` 前の一時停止（${when(p.until)} まで）は期限切れ`) : el('span', { class: 'sub' }, ' キットの外で Claude を使いたい期間、自動の動きを止めます')));
+  box.hidden = false;
+}
+
+// 設定（期限を変えるときも）: 日数か日付と、理由。確認の画面（差分）のあと 1 コミット
+function openPauseDialog(before) {
+  if (!ctx || !ctx.canWrite || busy) return;
+  const dlg = $('dialog');
+  const days = el('input', { type: 'number', min: '0.5', max: '366', step: '0.5', value: '3', name: 'days' });
+  const date = el('input', { type: 'date', name: 'date' });
+  const byDays = el('input', { type: 'radio', name: 'kind', value: 'days', checked: 'checked' });
+  const byDate = el('input', { type: 'radio', name: 'kind', value: 'date' });
+  date.addEventListener('input', () => { byDate.checked = true; });
+  days.addEventListener('input', () => { byDays.checked = true; });
+  const reason = el('input', { type: 'text', name: 'reason', maxlength: '200', placeholder: '例 ほかの作業に利用枠を使う（任意）' });
+  const msg = el('p', { class: 'status', role: 'status' });
+  const next = el('button', { type: 'button', class: 'primary' }, '次へ（差分を見る）');
+  const cancel = el('button', { type: 'button' }, 'やめる');
+  cancel.addEventListener('click', () => dlg.close());
+  next.addEventListener('click', () => {
+    let until;
+    try { until = byDate.checked ? pauseUntil({ date: date.value }) : pauseUntil({ days: days.value }); }
+    catch (e) { msg.className = 'status error'; msg.textContent = e.message; return; }
+    const after = pauseFile({ until, by: WHO(), reason: reason.value });
+    confirmAndSend('エージェントの一時停止', [{ path: PAUSE_PATH, before: before || '', after, overwrite: true }],
+      commitMessage(ctx.login, `一時停止 ${until.toLocaleDateString()} ${until.toLocaleTimeString().slice(0, 5)} まで`), {
+        back: () => openPauseDialog(before),
+        note: PAUSE_EFFECT,
+      });
+  });
+  dlg.replaceChildren(el('h2', {}, 'エージェントの一時停止'),
+    el('div', { class: 'dlg-body' },
+      el('p', { class: 'note' }, PAUSE_EFFECT),
+      el('label', { class: 'check' }, byDays, ' いまから ', days, ' 日'),
+      el('label', { class: 'check' }, byDate, ' ', date, ' の終わりまで'),
+      el('label', {}, '理由', reason)),
+    msg, el('div', { class: 'dlg-actions' }, cancel, next));
+  if (!dlg.open) dlg.showModal();
+}
+
+function clearPause(before) {
+  if (!ctx || !ctx.canWrite || busy) return;
+  confirmAndSend('エージェントの一時停止を解除', [{ path: PAUSE_PATH, before: before || '', after: '', remove: true, overwrite: true }],
+    commitMessage(ctx.login, '一時停止を解除'), {
+      note: '解除すると、PC は見回り（3 分ごと）で auto-resume-global・週の起動を戻し、次のきっかけ（ログオン・スリープ解除・一定間隔・確認の復帰・「いま実行」）から、ふだんどおり動きます。クラウドの起票も、次の実行から動きます',
+    });
 }
 
 // タスクの書き換えの画面（先頭の priority・status・stage・assignee・paused・keep_session・chrome、質問への回答、ログのメモ）
@@ -935,8 +1013,9 @@ function repoLinks(p) {
     r.account && r.account !== '-' ? el('span', { class: 'sub' }, ' ・ ', link(r.accountUrl, '@' + r.account, 'account')) : null)));
 }
 
-function render({ branch, tasks, pcs, inbox, projects, roster, archivedCount, agedCount = 0, paths, files, truncated }) {
+function render({ branch, tasks, pcs, inbox, projects, roster, archivedCount, agedCount = 0, paths, files, truncated, pauseText = '' }) {
   const now = Date.now();
+  renderPause(parsePause(pauseText, now), pauseText);
   // 依存: ID → タスク（保管済みはフォルダで状態を決める）、逆向きの関係、循環
   depView = { idx: dependencyIndex(tasks, files.archived, files.aged || []), rev: dependents(tasks), cycles: dependencyCycles(tasks) };
   const open = tasks.filter((t) => OPEN.includes(t.status));

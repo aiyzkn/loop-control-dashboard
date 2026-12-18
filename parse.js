@@ -721,3 +721,16 @@ export function dependencyCycles(tasks) {
   for (const n of edges.keys()) if (!state.get(n)) visit(n);
   return cycles;
 }
+
+// エージェントの一時停止（state/pause.json）の状態。キットの Get-LoopPause と同じ決まり:
+// until が先の時刻なら止めている。until が過ぎたら止めない（expired）。until が空・読めないときは、解除するまで止める（indefinite）
+export function parsePause(text, now = Date.now()) {
+  if (!text) return { exists: false, active: false, expired: false, indefinite: false, until: '', by: '', reason: '', setAt: '' };
+  let j = null;
+  try { j = JSON.parse(text); } catch { j = null; }
+  const s = (k) => (j && typeof j[k] === 'string' ? j[k] : '');
+  const base = { exists: true, until: s('until'), by: s('by'), reason: s('reason'), setAt: s('setAt') };
+  const t = Date.parse(base.until);
+  if (!base.until || Number.isNaN(t)) return { ...base, active: true, expired: false, indefinite: true };
+  return { ...base, active: t > now, expired: t <= now, indefinite: false };
+}

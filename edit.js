@@ -563,3 +563,28 @@ export function appendInstruction(text, body, { who, now = isoLocal() } = {}) {
   lines.splice(last + 1, 0, ...ins);
   return lines.join(eol);
 }
+
+// ---- エージェントの一時停止（キットの pause.ps1 と同じ state/pause.json。20261218-claude-usage-pause） ----
+// 期限までは、キットが Claude を起こす動き（自動起動・即時実行・上限からの再開・クラウドの起票）を止める。全 PC・クラウドで 1 つ
+
+export const PAUSE_PATH = 'state/pause.json';
+
+// 期限: days（いまから何日。小数可）か date（yyyy-MM-dd。その日の終わり = 翌日 0:00、このブラウザの時刻で）。過去は受け付けない
+export function pauseUntil({ days, date, now = new Date() } = {}) {
+  if (date) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(date));
+    if (!m) throw new Error(`日付の形が違います: ${date}`);
+    const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + 1, 0, 0, 0);
+    if (d <= now) throw new Error('過去の日付は選べません');
+    return d;
+  }
+  const n = Number(days);
+  if (!(n > 0) || n > 366) throw new Error('日数は 0 より大きく 366 以下で入れてください');
+  return new Date(now.getTime() + n * 86400000);
+}
+
+// state/pause.json の中身（キットの Set-LoopPause と同じ形）
+export function pauseFile({ until, by, reason = '', now = isoLocal() }) {
+  if (!(until instanceof Date) || Number.isNaN(until.getTime())) throw new Error('期限が読めません');
+  return JSON.stringify({ until: isoLocal(until), by: oneLine(by), reason: oneLine(reason), setAt: now }, null, 2) + '\n';
+}
