@@ -510,3 +510,8 @@ div.ops { display: flex; flex-wrap: wrap; gap: 4px; }
 #tasks .ops { flex-direction: row; flex-wrap: nowrap; gap: .25em; }
 #tasks .task-cell { min-width: 22em; }
 #tasks td { padding-top: .35em; padding-bottom: .35em; }
+
+/* エージェントの一時停止（state/pause.json） */
+.pause-bar { margin: 0 0 12px; padding: 8px 12px; border: 1px solid var(--line, #ccc); border-radius: 6px; }
+.pause-bar.active { border-color: #b26a00; background: rgba(255, 170, 0, 0.12); }
+.pause-bar .pause-actions { margin-top: 6px; display: flex; gap: 8px; }
