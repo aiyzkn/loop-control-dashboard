@@ -517,10 +517,12 @@ function openEditor(t) {
     pausedReason: el('input', { name: 'pausedReason', value: t.paused && t.pausedRaw.toLowerCase() !== 'true' ? t.pausedRaw : '', placeholder: '（任意）理由。空なら true', spellcheck: 'false' }),
     keepSession: el('input', { type: 'checkbox', name: 'keepSession' }),
     chrome: el('input', { type: 'checkbox', name: 'chrome' }),
+    computerUse: el('input', { type: 'checkbox', name: 'computer_use' }),
   };
   f.paused.checked = !!t.paused;
   f.keepSession.checked = !!t.keepSession;
   f.chrome.checked = !!t.chrome;
+  f.computerUse.checked = !!t.computerUse;
   const deps = depsEditor(t);
   // チェックボックスと文字を 1 行に（行全体が label なので、label を入れ子にしない）
   const check = (input, label) => el('span', { class: 'check' }, input, el('span', {}, label));
@@ -575,7 +577,7 @@ function openEditor(t) {
       const edits = {
         front: {
           priority: f.priority.value, status: f.status.value, stage: f.stage.value, assignee: f.assignee.value,
-          ...flagFront({ paused: t.pausedRaw, keep_session: t.keepSessionRaw, chrome: t.chromeRaw }, { paused: f.paused.checked, pausedReason: f.pausedReason.value, keepSession: f.keepSession.checked, chrome: f.chrome.checked }),
+          ...flagFront({ paused: t.pausedRaw, keep_session: t.keepSessionRaw, chrome: t.chromeRaw, computer_use: t.computerUseRaw }, { paused: f.paused.checked, pausedReason: f.pausedReason.value, keepSession: f.keepSession.checked, chrome: f.chrome.checked, computerUse: f.computerUse.checked }),
           // 依存: 規則があれば 1 行で書く。無くなったら空にする（もともと無ければ書かない）
           ...(deps.value() || t.depends ? { depends: deps.value() } : {}),
         },
@@ -612,6 +614,7 @@ function openEditor(t) {
         row('一時停止（paused）', el('span', { class: 'check-row' }, check(f.paused, '一時停止する'), f.pausedReason), '着手・再開・自動起動の対象にしません（担当中なら、エージェントは区切りで記録して止まります）。状態と担当はそのまま。付け外しは利用者だけ'),
         row('セッションを保つ（keep_session）', check(f.keepSession, 'セッションを終わらせない'), 'このタスクを担当したセッションを、上限の解除待ち・入力の無い時間が続いても閉じません（Chrome の拡張機能をつないだセッションなど）。ほかのセッションは、そのセッションが動いている間はこのタスクを取りません'),
         row('Chrome（chrome）', check(f.chrome, 'Claude in Chrome が要る'), '自動起動は、このタスクのために起こすセッションだけ Claude in Chrome を有効にします（ほかのセッションは無効）。着手・再開の前に、エージェントがつながるかを確かめ、つながらなければ「Chrome を起動してください」と判断待ちにします。1 つのセッションで続けるなら、セッションを保つも付けてください'),
+        row('Computer use（computer_use）', check(f.computerUse, 'Claude Desktop の Computer use が要る'), 'デスクトップのアプリの操作（Claude Desktop の Computer use）が要るタスクです。自動起動（CLI のセッション）は、このタスクのためにはセッションを起こしません。CLI のセッションが着手すると、Computer use のツールが無いので判断待ち（Claude Desktop のセッションを開く依頼）にします。Claude Desktop で Computer use を有効にしたセッションを開き、/auto-loop resume で続けてください'),
         row('依存（depends）', deps.node, '「開始」: 条件を満たすまで、このタスクに着手しません（依存待ち）。「完了」: 条件を満たしたら、PC の見回りがこのタスクを完了にします（作業中は除く）。着手 = 作業中・判断待ち・マージ待ち・停止・完了、完了 = 完了・アーカイブ。取りやめ・見つからない ID は満たしません')),
       answers.length ? el('h3', {}, '利用者への質問と回答',
         openCount ? el('span', { class: 'q-open-count' }, ` 未回答 ${openCount} 件`) : null) : null,
@@ -840,6 +843,7 @@ function flagChips(t) {
   if (t.paused) out.push(el('span', { class: 'flag flag-paused', title: `paused: ${t.pausedRaw}（着手・再開・自動起動の対象にしない）` }, '一時停止'));
   if (t.keepSession) out.push(el('span', { class: 'flag flag-keep', title: 'keep_session（担当したセッションを終わらせない）' }, 'セッション保持'));
   if (t.chrome) out.push(el('span', { class: 'flag flag-chrome', title: 'chrome（Claude in Chrome が要る。自動起動は、このタスクのためのセッションだけ有効にする）' }, 'Chrome'));
+  if (t.computerUse) out.push(el('span', { class: 'flag flag-computer', title: 'computer_use（Claude Desktop の Computer use が要る。自動起動はこのタスクのためにセッションを起こさない）' }, 'Computer use'));
   return out;
 }
 const OPEN = ['doing', 'waiting', 'review', 'blocked', 'ready', 'draft'];
@@ -1499,8 +1503,14 @@ async function submitNewRequest(f, msg, form) {
     if (!ctx.inboxPath) throw new Error('指令リポジトリに inbox.md がありません');
     const entry = inboxEntry(v);
     const after = appendToInbox(ctx.inboxText, entry);
+    // inbox.md はクラウドの起票・エージェントの整理で頻繁に変わる。競合したら、最新の inbox.md の末尾に同じ件を足し直す
+    const rebuild = async () => {
+      const latest = await refreshFile(ctx.inboxPath);
+      ctx.inboxText = latest;
+      return [{ path: ctx.inboxPath, before: latest, after: appendToInbox(latest, entry) }];
+    };
     confirmAndSend(`受付への追記の確認: ${v.project}`, [{ path: ctx.inboxPath, before: ctx.inboxText, after }],
-      commitMessage(ctx.login, `受付に追記 ${v.project}: ${v.title}`.slice(0, 100)), opts);
+      commitMessage(ctx.login, `受付に追記 ${v.project}: ${v.title}`.slice(0, 100)), { ...opts, rebuild });
     return;
   }
   const slug = normalizeSlug(f.slug.value);

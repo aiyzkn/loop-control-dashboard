@@ -263,16 +263,17 @@ export function applyTaskEdits(text, edits, { who, now = isoLocal() } = {}) {
 }
 
 // 一時停止・セッションを保つの書き換え（書き換えの画面のチェックボックス）を、applyTaskEdits の front の形にする。
-// current = { paused, keep_session, chrome }（先頭の値そのもの。キーが無ければ undefined）。chrome は、引数の chrome を渡したときだけ返す。
+// current = { paused, keep_session, chrome, computer_use }（先頭の値そのもの。キーが無ければ undefined）。chrome・computer_use は、引数で渡したときだけ返す。
 // 入れる: paused は理由（空なら true）、keep_session は true（元が真なら元の値のまま）。外す: キーがあれば空にする（ひな形の行は残す）、無ければ足さない（null）。
 // 元の値が偽（false など）のまま外すときは、元の値を返す（applyTaskEdits が「変わらない」とみなす）
-export function flagFront(current, { paused, pausedReason = '', keepSession, chrome }) {
+export function flagFront(current, { paused, pausedReason = '', keepSession, chrome, computerUse }) {
   const off = (raw) => (raw === undefined ? null : flagValue(raw) ? '' : raw);
   const reason = oneLine(pausedReason);
   return {
     paused: paused ? (reason || 'true') : off(current.paused),
     keep_session: keepSession ? (flagValue(current.keep_session) ? current.keep_session : 'true') : off(current.keep_session),
     ...(chrome === undefined ? {} : { chrome: chrome ? (flagValue(current.chrome) ? current.chrome : 'true') : off(current.chrome) }),
+    ...(computerUse === undefined ? {} : { computer_use: computerUse ? (flagValue(current.computer_use) ? current.computer_use : 'true') : off(current.computer_use) }),
   };
 }
 
