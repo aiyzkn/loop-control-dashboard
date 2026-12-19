@@ -17,8 +17,8 @@
       <h1>loop-control ダッシュボード</h1>
       <div class="actions">
         <label class="theme-pick">表示 <select id="theme" aria-label="表示の色"><option value="auto">自動（OS に合わせる）</option><option value="light">ライト</option><option value="dark">ダーク</option><option value="cockpit">コックピット</option></select></label>
-        <button type="button" id="reload" title="指令リポジトリ・PC の状況・未マージの PR などを、すべて読み直します">読み直す</button>
-        <label class="auto-reload" title="入力中・画面（ダイアログ）を開いている間・直前に操作したとき・タブが裏にあるときは見送ります">自動 <select id="autoReload" aria-label="自動の読み直しの間隔"><option value="0">切</option><option value="1">1 分</option><option value="3">3 分</option><option value="5">5 分</option><option value="10">10 分</option></select></label>
+        <button type="button" id="reload" title="指令リポジトリ・PC の状況・未マージの PR などを、すべて再読み込みします">再読み込み</button>
+        <label class="auto-reload" title="入力中・画面（ダイアログ）を開いている間・直前に操作したとき・タブが裏にあるときは見送ります">自動 <select id="autoReload" aria-label="自動再読み込みの間隔"><option value="0">オフ</option><option value="1">1 分</option><option value="3">3 分</option><option value="5">5 分</option><option value="10">10 分</option></select></label>
         <button type="button" id="newRequestBtn" class="primary" hidden>＋ 依頼を登録</button>
         <details id="tokenBox" class="token-box">
           <summary>トークン</summary>
@@ -26,9 +26,9 @@
             <form id="tokenForm" autocomplete="off">
               <label for="token">GitHub の fine-grained の個人用トークン</label>
               <input id="token" type="password" placeholder="github_pat_…" spellcheck="false">
-              <label class="check"><input id="remember" type="checkbox"> このブラウザに覚えさせる（共有の PC では使わない）</label>
-              <button type="submit">表示する</button>
-              <button type="button" id="forget">トークンを消す</button>
+              <label class="check"><input id="remember" type="checkbox"> このブラウザに保存する（共有の PC では使わない）</label>
+              <button type="submit">表示</button>
+              <button type="button" id="forget">トークンを削除</button>
             </form>
             <details class="howto">
               <summary>トークンの作り方</summary>
@@ -44,13 +44,13 @@
                     <li><strong>Commit statuses: Read-only</strong> … マージの前に、コミットの状態（commit status）で検査の結果を見る</li>
                     <li>Metadata: Read-only は自動で付く</li>
                   </ul>
-                  <p class="note">fine-grained のトークンには Checks の権限がありません（GitHub の制限。Actions の権限でも代わりになりません）。そのため、GitHub Actions などの check run の結果は読めず、commit status を使わない検査は「検査なし（または読めない）」と出ます。マージの前に、PR の画面で検査を確かめてください。</p>
+                  <p class="note">fine-grained のトークンには Checks の権限がありません（GitHub の制限。Actions の権限でも代わりになりません）。そのため、GitHub Actions などの check run の結果は読めず、commit status を使わない検査は「検査なし（または読めない）」と出ます。マージの前に、PR の画面で検査を確認してください。</p>
                 </li>
-                <li>Organization permissions: <strong>Members: Read-only</strong>（組織への所属を確かめるため）</li>
+                <li>Organization permissions: <strong>Members: Read-only</strong>（組織への所属を確認するため）</li>
                 <li>有効期限は短めにする。組織の設定で承認が要る場合は、管理者の承認を待つ</li>
               </ol>
-              <p class="note">見るだけの端末・人には、Contents を <strong>Read-only</strong> にし、Pull requests を付けないトークンを使ってください（「送る」「マージする」は 403 で断られます）。</p>
-              <p class="note">トークンは、このブラウザの中（既定はタブを閉じるまで）にだけ置き、<code>api.github.com</code> にだけ送ります。書き込みは、確認の画面で「送る」「マージする」を押したときだけです。書き込みのできるトークンなので、「このブラウザに覚えさせる」は自分専用の端末だけで使ってください。</p>
+              <p class="note">見るだけの端末・人には、Contents を <strong>Read-only</strong> にし、Pull requests を付けないトークンを使ってください（「送信」「マージする」は 403 で断られます）。</p>
+              <p class="note">トークンは、このブラウザの中（既定はタブを閉じるまで）にだけ置き、<code>api.github.com</code> にだけ送ります。書き込みは、確認の画面で「送信」「マージする」を押したときだけです。書き込みのできるトークンなので、「このブラウザに保存する」は自分専用の端末だけで使ってください。</p>
             </details>
           </div>
         </details>
@@ -58,12 +58,12 @@
     </div>
     <p id="status" class="status" role="status"></p>
   </header>
-  <p class="note intro">指令リポジトリ <code id="repoName"></code> のタスクと PC の状況を表示します。トークンに書き込みの権限があれば、タスクの書き換え・並べ替え・PR のマージ・依頼の登録もできます（送る前に差分を見せます）。組織 <code id="orgName"></code> のメンバーだけが使えます。</p>
+  <p class="note intro">指令リポジトリ <code id="repoName"></code> のタスクと PC の状況を表示します。トークンに書き込みの権限があれば、タスクの書き換え・並べ替え・PR のマージ・依頼の登録もできます（送信する前に差分を見せます）。組織 <code id="orgName"></code> のメンバーだけが使えます。</p>
 
   <main id="main" hidden>
     <div id="pauseBar" hidden></div>
     <section class="panel"><div id="overall" class="overview"></div><div id="summary" class="cards"></div></section>
-    <details class="fold" data-fold="flow" open><summary><h2>マージの流れ</h2></summary><div id="mergeFlow"><p class="note">読んでいます…</p></div></details>
+    <details class="fold" data-fold="flow" open><summary><h2>マージの流れ</h2></summary><div id="mergeFlow"><p class="note">読み込み中…</p></div></details>
     <details class="fold" data-fold="tasks" open><summary><h2>タスク（進行中・待ち）</h2></summary><div id="tasks" class="scroll"></div></details>
     <details class="fold" data-fold="prs" open><summary><h2>未マージの PR</h2></summary><div id="openPrs"></div></details>
     <section><h2>並べ替え（優先度と順）</h2><div id="board"></div></section>

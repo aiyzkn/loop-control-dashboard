@@ -97,7 +97,7 @@ export function squarify(items, x, y, w, h) {
 const DAY = 24 * 3600 * 1000;
 const ymd = (d) => `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
 
-// 直近 days 日の窓（今日を含む。ローカルの日付の 0 時から）。{ from, to, days: ['YYYYMMDD', …] }
+// 直近 days 日のウィンドウ（今日を含む。ローカルの日付の 0 時から）。{ from, to, days: ['YYYYMMDD', …] }
 export function dayWindow(days, now = Date.now()) {
   const today = new Date(now);
   const start = new Date(today.getFullYear(), today.getMonth(), today.getDate() - (days - 1));
@@ -107,8 +107,8 @@ export function dayWindow(days, now = Date.now()) {
 }
 
 // ガントチャートの行。tasks = parseTask の形（完了したものは archived: true・status: done など）。
-// 始まり = created、終わり = 完了したものは updated、進行中は now。窓（from〜to）に掛からないものは除く。
-// x0・x1 は窓の中の位置（0〜1）。clipped は始まりが窓より前。並びは 進行中が先（起票の新しい順）→ 完了（終わりの新しい順）。先頭から切れば「新しい順に n 件」になる
+// 始まり = created、終わり = 完了したものは updated、進行中は now。ウィンドウ（from〜to）に掛からないものは除く。
+// x0・x1 はウィンドウの中の位置（0〜1）。clipped は始まりがウィンドウより前。並びは 進行中が先（起票の新しい順）→ 完了（終わりの新しい順）。先頭から切れば「新しい順に n 件」になる
 export function ganttRows(tasks, from, to) {
   const span = Math.max(to - from, 1);
   const rows = [];
@@ -207,7 +207,7 @@ export function gridCells(days) {
   });
 }
 
-// 時間の軸の目盛り。from〜to の間に、1 日の窓は 3 時間ごと、それ以外は 1 日ごとの線を引き、
+// 時間の軸の目盛り。from〜to の間に、1 日のウィンドウは 3 時間ごと、それ以外は 1 日ごとの線を引き、
 // 文字は 1 日 = 3 時間ごと、7 日以下 = 毎日、14 日以下 = 1 日おき（今日を含む側に揃える）、それより長い = 5 日ごと。
 // 返すのは [{ t, f（0〜1）, label（無ければ ''） }]
 export function timeTicks(from, to, days) {
@@ -262,7 +262,7 @@ export function sunTimes(dateMs, lat, lng) {
   return { rise: toMs(rise), set: toMs(set) };
 }
 
-// from〜to の夜（日の入り〜次の日の出）の区間。[{ x0, x1, from, to }]（x は窓の中の位置 0〜1）
+// from〜to の夜（日の入り〜次の日の出）の区間。[{ x0, x1, from, to }]（x はウィンドウの中の位置 0〜1）
 export function nightSpans(from, to, place = SUN_PLACE) {
   const span = Math.max(to - from, 1);
   const out = [];
@@ -282,14 +282,14 @@ export function nightSpans(from, to, place = SUN_PLACE) {
 const accountName = (s) => { const v = String(s || '').trim(); return !v || v === '-' || /^<.*>$/.test(v) ? '' : v; };
 
 // 上限の帯の行。pcs = state/pcs/*.json（limits: [{ kind, startsAt, resetsAt, hit, peak? }] と usage）。roster = parseRoster（account 付き）。
-// PC の表の利用率（usage の fiveHour / sevenDay）の窓も入れる（kick.ps1 の判断を待たずに、表と同じいまの窓が出る。20261128-limit-band-fix）。
-// 行 = AI のアカウント（同じアカウントの PC はまとめる。未記入なら PC ごと）。窓は種類と解除時刻で 1 つにまとめる（hit はどれか、peak は最大）。
-// [{ name, agents, bands: [{ kind, start, reset, hit, peak, active, x0, x1 }] }]（x は from〜to の中の位置。窓に掛からないものは除く）
-// 上限の窓の長さ（ミリ秒）
+// PC の表の利用率（usage の fiveHour / sevenDay）のウィンドウも入れる（kick.ps1 の判断を待たずに、表と同じ現在のウィンドウが出る。20261128-limit-band-fix）。
+// 行 = AI のアカウント（同じアカウントの PC はまとめる。未記入なら PC ごと）。ウィンドウは種類と解除時刻で 1 つにまとめる（hit はどれか、peak は最大）。
+// [{ name, agents, bands: [{ kind, start, reset, hit, peak, active, x0, x1 }] }]（x は from〜to の中の位置。ウィンドウに掛からないものは除く）
+// 上限のウィンドウの長さ（ミリ秒）
 export const LIMIT_WINDOW_MS = { five_hour: 5 * 3600 * 1000, seven_day: 7 * 24 * 3600 * 1000 };
 
-// 推定の窓。記録のある窓（windows: { start, reset }）を起点に、解除のたびにすぐ再開する理想的な使い方を仮定して、
-// 窓の長さ（len）で隙間なく敷き詰める: 最初の窓の前へ・窓と窓の間（入りきる分だけ）・最後の窓の後へ。
+// 推定のウィンドウ。記録のあるウィンドウ（windows: { start, reset }）を起点に、解除のたびにすぐ再開する理想的な使い方を仮定して、
+// ウィンドウの長さ（len）で隙間なく敷き詰める: 最初のウィンドウの前へ・ウィンドウとウィンドウの間（入りきる分だけ）・最後のウィンドウの後へ。
 // from〜to にかかるものだけを返す。記録が無ければ起点が無いので空
 export function estimateWindows(windows, len, from, to) {
   const ws = [...(windows || [])].filter((w) => w.reset > w.start).sort((a, b) => a.start - b.start || a.reset - b.reset);
@@ -298,7 +298,7 @@ export function estimateWindows(windows, len, from, to) {
   const push = (start, reset) => { if (reset > from && start < to) out.push({ start, reset }); };
   // 前へ（from より前まで）
   for (let t = ws[0].start; t > from; t -= len) push(t - len, t);
-  // 間へ（次の窓の始まりまでに入りきる分だけ。重なる窓のあいだには置かない）
+  // 間へ（次のウィンドウの始まりまでに入りきる分だけ。重なるウィンドウのあいだには置かない）
   for (let i = 0; i + 1 < ws.length; i++) {
     const end = ws[i + 1].start;
     let t = Math.max(...ws.slice(0, i + 1).map((w) => w.reset));
@@ -310,7 +310,7 @@ export function estimateWindows(windows, len, from, to) {
   return out.sort((a, b) => a.start - b.start);
 }
 
-// PC の usage（{ fiveHour: { usedPercentage, resetsAt }, sevenDay: … }）→ limits と同じ形の窓（開始は解除 − 窓の長さ。100% 以上は hit）
+// PC の usage（{ fiveHour: { usedPercentage, resetsAt }, sevenDay: … }）→ limits と同じ形のウィンドウ（開始は解除 − ウィンドウの長さ。100% 以上は hit）
 export function usageWindows(usage) {
   const out = [];
   if (!usage || typeof usage !== 'object') return out;
@@ -340,7 +340,7 @@ export function limitRows(pcs, roster, from, to, now = Date.now()) {
       if (!kind || Number.isNaN(start) || Number.isNaN(reset)) continue;
       const key = `${kind}/${reset}`;
       const peak = Number.isFinite(w.peak) ? w.peak : null;
-      // 推定の起点には、表示の範囲の外の窓も使う
+      // 推定の起点には、表示の範囲の外のウィンドウも使う
       if (!g.all.has(key)) g.all.set(key, { kind, start, reset });
       if (reset <= from || start >= to) continue;
       const prev = g.seen.get(key);

@@ -22,7 +22,7 @@ import { OPEN_STATUSES, projectSummary, matrix, shade, squarify, dayWindow, gant
 import { TASK_STAGES, stageHint, taskStage, mergeQueue, MERGE_STEPS, mergeStep, currentItem, userWaits } from './flow.js';
 
 const CONFIG = {
-  org: 'aiyzkn',                 // 所属を確かめる組織
+  org: 'aiyzkn',                 // 所属を確認する組織
   owner: 'aiyzkn',               // 指令リポジトリ
   repo: 'loop-control',
   api: 'https://api.github.com',
@@ -115,17 +115,17 @@ function setStatus(text, kind = '') {
 }
 
 async function load(token) {
-  setStatus('確かめています…');
+  setStatus('確認中…');
   // 1. 利用者と、組織への所属
   const me = (await gh(token, '/user')).body;
   const membership = (await gh(token, `/user/memberships/orgs/${CONFIG.org}`, { allow404: true })).body;
   let membersStatus = 0;
   if (!membership) membersStatus = (await gh(token, `/orgs/${CONFIG.org}/members/${encodeURIComponent(me.login)}`, { allow404: true })).status;
   if (!isOrgMember(membership, membersStatus)) {
-    throw Object.assign(new Error(`${me.login} は ${CONFIG.org} の組織のメンバーと確かめられませんでした（トークンに組織の Members: Read が無い場合も、ここで止まります）`), { status: 'org' });
+    throw Object.assign(new Error(`${me.login} は ${CONFIG.org} の組織のメンバーと確認できませんでした（トークンに組織の Members: Read が無い場合も、ここで止まります）`), { status: 'org' });
   }
   // 2. 指令リポジトリの一覧
-  setStatus('読み込んでいます…');
+  setStatus('読み込み中…');
   const repoInfo = (await gh(token, `/repos/${CONFIG.owner}/${CONFIG.repo}`)).body;
   const branch = repoInfo.default_branch;
   // 読んだ時点のコミットに固定して読む（書き込みのとき、ほかの変更との競合をこのコミットから見分ける）
@@ -177,7 +177,7 @@ async function load(token) {
   newRequestForm = ctx.canWrite ? buildNewRequestForm(roster) : null;
   $('newRequestBtn').hidden = !ctx.canWrite;
   $('tokenBox').open = false;
-  setStatus(`${me.login} として表示しています（${new Date().toLocaleString()} 時点${autoReloadMinutes() ? `。${autoReloadMinutes()} 分ごとに自動で読み直します（操作中は見送り）` : '。自動では読み直しません'}）${ctx.canWrite ? '。書き込みできます' : '。書き込みの権限が無いので、参照だけです'}`, 'ok');
+  setStatus(`${me.login} として表示しています（${new Date().toLocaleString()} 時点${autoReloadMinutes() ? `。${autoReloadMinutes()} 分ごとに自動で再読み込みします（操作中は見送り）` : '。自動では再読み込みしません'}）${ctx.canWrite ? '。書き込みできます' : '。書き込みの権限が無いので、参照だけです'}`, 'ok');
 }
 
 let view = null;          // 表示に使った材料（書き込みの後は、ここを手元で直して描き直す）
@@ -201,7 +201,7 @@ async function applyLocal(changes, commit) {
       archivedTexts.delete(c.path);
       continue;
     }
-    // 読めなければ消しておく（次にこのファイルを書くとき、ほかで変わっていなくても競合として止まる。「読み直す」で直る）
+    // 読めなければ消しておく（次にこのファイルを書くとき、ほかで変わっていなくても競合として止まる。「再読み込み」で直る）
     if (now && now.has(c.path)) ctx.blobs.set(c.path, now.get(c.path)); else ctx.blobs.delete(c.path);
     if (view && !view.paths.includes(c.path)) view.paths.push(c.path);   // 即時実行の依頼中の印などに使う
     if (c.path === ctx.inboxPath) {
@@ -265,7 +265,7 @@ async function commitChanges(changes, message) {
     await gh(token, `${REPO()}/git/refs/heads/${encodeURIComponent(branch)}`, { method: 'PATCH', body: { sha: commit.sha, force: false } });
   } catch (e) {
     // fast-forward にならない = 送る間に、ほかの push が入った。作ったコミットは捨てる（どこからも指されない）
-    if (e.status === 422) throw new Conflict('送っている間に、ほかの書き込みが入りました');
+    if (e.status === 422) throw new Conflict('送信している間に、ほかの書き込みが入りました');
     throw e;
   }
   return { sha: commit.sha, tree: tree.sha };
@@ -276,18 +276,18 @@ async function sendChanges(items, message) {
   const changes = changesFromItems(items);
   const commit = await commitChanges(changes, message);
   await applyLocal(changes, commit);
-  setStatus(`書き込みました（${commit.sha.slice(0, 7)}・${new Date().toLocaleTimeString()}）。ほかの変更は「読み直す」で取り込みます`, 'ok');
+  setStatus(`保存しました（${commit.sha.slice(0, 7)}・${new Date().toLocaleTimeString()}）。ほかの変更は「再読み込み」で取り込みます`, 'ok');
 }
 
 function writeError(e) {
   return e instanceof Conflict
-    ? `${e.message}。上書きはしていません。「読み直す」で最新を読んでから、やり直してください`
+    ? `${e.message}。上書きはしていません。「再読み込み」で最新を読んでから、やり直してください`
     : e.status === 403 || e.status === 404
-      ? `書き込めませんでした（${e.status}）。トークンに Contents: Read and write の権限があるか確かめてください`
+      ? `書き込めませんでした（${e.status}）。トークンに Contents: Read and write の権限があるか確認してください`
       : (e.message || String(e));
 }
 
-// 確認の画面: 差分を見せ、「送る」でコミットする。items = [{ path, before, after }]
+// 確認の画面: 差分を見せ、「送信」でコミットする。items = [{ path, before, after }]
 // back があれば「戻る」で前の画面へ、onSent は送れた後に呼ぶ
 function confirmAndSend(title, items, message, { back, onSent, note } = {}) {
   const dlg = $('dialog');
@@ -299,13 +299,13 @@ function confirmAndSend(title, items, message, { back, onSent, note } = {}) {
       el('pre', { class: 'diff' }, ...lineDiff(it.before, it.after, 1).map((d) =>
         el('span', { class: d.kind === '+' ? 'add' : d.kind === '-' ? 'del' : d.kind === '…' ? 'gap' : '' }, `${d.kind === '…' ? '…' : d.kind} ${d.text}\n`))))));
   const msg = el('p', { class: 'status', role: 'status' });
-  const send = el('button', { type: 'button', class: 'primary' }, `送る（${items.length} ファイル・1 コミット）`);
-  const cancel = el('button', { type: 'button' }, 'やめる');
+  const send = el('button', { type: 'button', class: 'primary' }, `送信（${items.length} ファイル・1 コミット）`);
+  const cancel = el('button', { type: 'button' }, 'キャンセル');
   cancel.addEventListener('click', () => dlg.close());
   send.addEventListener('click', async () => {
     if (busy) return;
     busy = true; send.disabled = true; cancel.disabled = true;
-    msg.textContent = '送っています…'; msg.className = 'status';
+    msg.textContent = '送信中…'; msg.className = 'status';
     try {
       await sendChanges(items, message);
       if (onSent) onSent();
@@ -387,8 +387,8 @@ function requestKick(agentId, task = '', { back } = {}) {
   let path, after;
   try { path = kickRequestPath(agentId); after = kickRequest({ by: WHO(), task }); }
   catch (e) { setStatus(e.message, 'error'); return; }
-  const title = task ? `このタスクを実行: ${task}（${agentId}）` : `いま実行: ${agentId}`;
-  confirmAndSend(title, [{ path, before: '', after, overwrite: true }], commitMessage(ctx.login, task ? 'このタスクを実行' : 'いま実行', task ? [task] : []), {
+  const title = task ? `このタスクを実行: ${task}（${agentId}）` : `今すぐ実行: ${agentId}`;
+  confirmAndSend(title, [{ path, before: '', after, overwrite: true }], commitMessage(ctx.login, task ? 'このタスクを実行' : '今すぐ実行', task ? [task] : []), {
     back,
     note: `${agentId} の PC が、${task ? `タスク ${task} を先に再開・着手する` : '/auto-loop next を行う'}セッションを起こします。PC は 3 分ごとに見に行くので、起きるまで最大で 3 分と少しかかります。ほかのセッションが手を動かしている・上限の解除待ちのときは、空くまで待ちます（依頼は残ります）。結果は「PC」の表の「即時実行」に出ます`,
   });
@@ -396,7 +396,7 @@ function requestKick(agentId, task = '', { back } = {}) {
 
 // ---- エージェントの一時停止（state/pause.json。キットの pause.ps1 と同じ。20261218-claude-usage-pause） ----
 // 止めている間の帯と、設定・解除のボタン。期限までは、キットが Claude を起こす動き（自動起動・即時実行・上限からの再開・クラウドの起票）が止まる
-const PAUSE_EFFECT = '止めている間は、PC の自動起動（ログオン・スリープ解除・一定間隔・週の解除時刻・確認の復帰）、「いま実行」「このタスクを実行」、上限からの自動再開（auto-resume-global）、クラウドの起票・マージ待ちの確認が動きません。いま動いているセッションと、手で開いたセッションは止めません。期限を過ぎると、自動で元に戻ります。PC には、見回り（3 分ごと）で届きます';
+const PAUSE_EFFECT = '止めている間は、PC の自動起動（ログオン・スリープ解除・一定間隔・週の解除時刻・確認の復帰）、「今すぐ実行」「このタスクを実行」、上限からの自動再開（auto-resume-global）、クラウドの起票・マージ待ちの確認が動きません。いま動いているセッションと、手で開いたセッションは止めません。期限を過ぎると、自動で元に戻ります。PC には、見回り（3 分ごと）で届きます';
 function renderPause(p, text) {
   const box = $('pauseBar');
   if (!box) return;
@@ -405,7 +405,7 @@ function renderPause(p, text) {
   if (p.active) {
     const off = canWrite ? el('button', { type: 'button', class: 'mini primary' }, '一時停止を解除') : null;
     if (off) off.addEventListener('click', () => clearPause(text));
-    const change = canWrite ? el('button', { type: 'button', class: 'mini' }, '期限を変える') : null;
+    const change = canWrite ? el('button', { type: 'button', class: 'mini' }, '期限を変更') : null;
     if (change) change.addEventListener('click', () => openPauseDialog(text));
     box.replaceChildren(el('div', { class: 'pause-bar active', role: 'status' },
       el('strong', {}, 'エージェントの一時停止中'),
@@ -436,8 +436,8 @@ function openPauseDialog(before) {
   days.addEventListener('input', () => { byDays.checked = true; });
   const reason = el('input', { type: 'text', name: 'reason', maxlength: '200', placeholder: '例 ほかの作業に利用枠を使う（任意）' });
   const msg = el('p', { class: 'status', role: 'status' });
-  const next = el('button', { type: 'button', class: 'primary' }, '次へ（差分を見る）');
-  const cancel = el('button', { type: 'button' }, 'やめる');
+  const next = el('button', { type: 'button', class: 'primary' }, '次へ（差分を表示）');
+  const cancel = el('button', { type: 'button' }, 'キャンセル');
   cancel.addEventListener('click', () => dlg.close());
   next.addEventListener('click', () => {
     let until;
@@ -464,7 +464,7 @@ function clearPause(before) {
   if (!ctx || !ctx.canWrite || busy) return;
   confirmAndSend('エージェントの一時停止を解除', [{ path: PAUSE_PATH, before: before || '', after: '', remove: true, overwrite: true }],
     commitMessage(ctx.login, '一時停止を解除'), {
-      note: '解除すると、PC は見回り（3 分ごと）で auto-resume-global・週の起動を戻し、次のきっかけ（ログオン・スリープ解除・一定間隔・確認の復帰・「いま実行」）から、ふだんどおり動きます。クラウドの起票も、次の実行から動きます',
+      note: '解除すると、PC は見回り（3 分ごと）で auto-resume-global・週の起動を戻し、次のきっかけ（ログオン・スリープ解除・一定間隔・確認の復帰・「今すぐ実行」）から、ふだんどおり動きます。クラウドの起票も、次の実行から動きます',
     });
 }
 
@@ -521,7 +521,7 @@ function openEditor(t) {
     kick.addEventListener('click', () => requestKick(target.value, t.id, { back: () => openEditor(t) }));
     kickRow = el('div', {}, el('h3', {}, '即時実行'),
       el('div', { class: 'fields' },
-        row('保存と同時に実行', check(autoKick, '保存と同時にこのタスクを実行する'), '「差分を見る」→「送る」で、書き換えと一緒に即時実行の依頼も書きます（1 コミット）。作業中（doing）にするとき・回答で doing に戻るときは既定でオン。スマートフォンから指示したときも、PC が起きていれば数分で始まります'),
+        row('保存と同時に実行', check(autoKick, '保存と同時にこのタスクを実行する'), '「差分を表示」→「送信」で、書き換えと一緒に即時実行の依頼も書きます（1 コミット）。作業中（doing）にするとき・回答で doing に戻るときは既定でオン。スマートフォンから指示したときも、PC が起きていれば数分で始まります'),
         row('実行するエージェント', target, t.claimedBy ? `担当のエージェント以外を選ぶと、選んだエージェントの PC が、依頼を担当の ${t.claimedBy} に回します（エスカレーション。届くまで最大で 2 回の見回り分）` : '着手できる（assignee が合う）エージェントを選ぶ。合わないエージェントを選ぶと、assignee のエージェント（ID で指定されているとき）に依頼を回します')),
       kick);
     const predict = () => {
@@ -536,8 +536,8 @@ function openEditor(t) {
     predict();
   }
   const msg = el('p', { class: 'status', role: 'status' });
-  const next = el('button', { type: 'button', class: 'primary' }, '差分を見る');
-  const cancel = el('button', { type: 'button' }, 'やめる');
+  const next = el('button', { type: 'button', class: 'primary' }, '差分を表示');
+  const cancel = el('button', { type: 'button' }, 'キャンセル');
   cancel.addEventListener('click', () => dlg.close());
   next.addEventListener('click', () => {
     const ans = {};
@@ -593,7 +593,7 @@ function openEditor(t) {
 
 // 書き換えの画面の「マージする PR」: 質問と同じ箱で、PR へのリンク・状態・マージのボタン・任意の一言。
 // 状態（開いている・マージ済み・閉じている）は GitHub の PR だけ、開いたあとに読んで書き足す
-const PR_STATE_JA = { open: 'マージ待ち', merged: 'マージ済み', closed: '閉じている', unknown: '状態を読んでいます…' };
+const PR_STATE_JA = { open: 'マージ待ち', merged: 'マージ済み', closed: '閉じている', unknown: '状態を読み込み中…' };
 // 積み重ねた PR の順（prMergeOrder）の表示
 function prOrderText(o) {
   if (!o || o.kind === 'now') return '';
@@ -606,7 +606,7 @@ function prSection(items, t, onHandBack) {
   // PR がすべてマージ済み・閉じたら「Claude に戻す」（ログと doing。GitHub の画面でマージしたとき）
   const handBack = el('button', { type: 'button', class: 'primary', hidden: '' }, 'Claude に戻す（マージ済みを記録）');
   handBack.addEventListener('click', () => { if (onHandBack) onHandBack(); });
-  const handBackNote = el('p', { class: 'sub', hidden: '' }, 'PR はすべてマージ済み・閉じています。「Claude に戻す」で、ログに「マージ済みを確認」を書いて作業中（doing）に戻します（エージェントが残りを確かめて完了にします）。下の「保存と同時に実行」がオンなら、即時実行の依頼も一緒に書きます');
+  const handBackNote = el('p', { class: 'sub', hidden: '' }, 'PR はすべてマージ済み・閉じています。「Claude に戻す」で、ログに「マージ済みを確認」を書いて作業中（doing）に戻します（エージェントが残りを確認して完了にします）。下の「保存と同時に実行」がオンなら、即時実行の依頼も一緒に書きます');
   // GitHub の PR は、状態と base・head を読んで、いまマージしてよいもの（base が基準ブランチ）と、
   // 前の PR・base の付け替えを待つもの（積み重ねた PR）を分ける。待つものにはマージのボタンを出さない
   const refresh = () => {
@@ -653,7 +653,7 @@ function prSection(items, t, onHandBack) {
         if (b) it.info = { base: b.base && b.base.ref, head: b.head && b.head.ref, defaultBranch: b.base && b.base.repo && b.base.repo.default_branch };
         refresh();
       })
-      .catch(() => { it.state = 'open'; refresh(); it.stateText.textContent = '読めませんでした（マージ待ちとして出しています）'; });
+      .catch(() => { it.state = 'open'; refresh(); it.stateText.textContent = '読み込めませんでした（マージ待ちとして出しています）'; });
   }
   refresh();
   return [el('h3', {}, 'マージする PR / MR', count),
@@ -698,9 +698,9 @@ function moveTask(columns, id, toPriority, toIndex) {
   const guess = ctx.tasks.map((t) => (after.has(t.path) ? parseTask(t.path, after.get(t.path)) : t));
   busy = true;
   renderBoard(guess.filter((t) => OPEN.includes(t.status)), { pending: true });
-  setStatus(`並べ替えを送っています…（${id}）`);
+  setStatus(`並べ替えを送信中…（${id}）`);
   sendChanges(items, message)
-    .catch((e) => { renderBoard(ctx.tasks.filter((t) => OPEN.includes(t.status))); setStatus(`並べ替えを送れませんでした: ${writeError(e)}`, 'error'); })
+    .catch((e) => { renderBoard(ctx.tasks.filter((t) => OPEN.includes(t.status))); setStatus(`並べ替えを送信できませんでした: ${writeError(e)}`, 'error'); })
     .finally(() => { busy = false; });
 }
 
@@ -738,7 +738,7 @@ function renderBoard(open, { pending = false } = {}) {
           el('span', { class: 'card-btns' },
             btn('↑', '上へ', up, i === 0), btn('↓', '下へ', down, i === columns[p].length - 1),
             btn('←', '優先度を上げる', left, pi === 0), btn('→', '優先度を下げる', right, pi === PRIORITIES.length - 1),
-            btn('✎', '書き換える', () => openEditor(t)))));
+            btn('✎', '編集', () => openEditor(t)))));
       card.addEventListener('dragstart', (ev) => { dragId = t.id; ev.dataTransfer.effectAllowed = 'move'; ev.dataTransfer.setData('text/plain', t.id); card.classList.add('dragging'); });
       card.addEventListener('dragend', () => { dragId = null; card.classList.remove('dragging'); board.querySelectorAll('.over').forEach((x) => x.classList.remove('over')); });
       card.addEventListener('keydown', (ev) => {
@@ -759,11 +759,11 @@ function renderBoard(open, { pending = false } = {}) {
   board.replaceChildren(
     el('div', { class: 'board-tools' },
       el('p', { class: 'note' }, '列の中・列の間でカードを動かすと、優先度（priority）と並びの順（order）を書き換えます。キーボードでは、カードを選んで Alt + 矢印キー。'),
-      el('span', {}, el('label', {}, quick, ' 確認を省いてすぐ送る（このブラウザに覚えさせる）'))),
+      el('span', {}, el('label', {}, quick, ' 確認を省略してすぐ送信（このブラウザに保存する）'))),
     el('div', { class: 'board' + (pending ? ' pending' : '') }, ...cols));
 }
 
-// このブラウザに覚えさせる設定（開閉・確認を省くか・表示の色）。保存できない環境では、その場だけ
+// このブラウザに保存する設定（開閉・確認を省くか・表示の色）。保存できない環境では、その場だけ
 const prefs = {
   key: 'loop-control-dashboard.prefs',
   all() { try { return JSON.parse(localStorage.getItem(this.key) || '{}'); } catch { return {}; } },
@@ -823,7 +823,7 @@ function depsEditor(t) {
       ...candidates.map((c) => { const o = el('option', { value: c.id }, `${c.id}  ${c.title || ''}`); if (r.ids.includes(c.id)) o.selected = true; return o; }));
     const extra = el('input', { placeholder: '一覧に無い ID（完了・アーカイブなど。カンマ区切り）', spellcheck: 'false', value: r.ids.filter((id) => !known.has(id)).join(', ') });
     const f = { rel: sel('rel', r.rel), mode: sel('mode', r.mode), on: sel('on', r.on), do: sel('do', r.do) };
-    const remove = el('button', { type: 'button', class: 'small' }, 'この規則を消す');
+    const remove = el('button', { type: 'button', class: 'small' }, 'この規則を削除');
     const node = el('div', { class: 'deps-rule' },
       el('div', { class: 'deps-line' }, f.rel, ' タスクが ', f.mode, ' ', f.on, ' したら、このタスクを ', f.do),
       pick, extra, remove);
@@ -836,7 +836,7 @@ function depsEditor(t) {
     rows.push(row);
     box.insertBefore(node, add);
   };
-  const add = el('button', { type: 'button', class: 'small' }, '規則を足す');
+  const add = el('button', { type: 'button', class: 'small' }, '規則を追加');
   add.addEventListener('click', () => addRow());
   box.append(add);
   const parsed = parseDepends(t.depends);
@@ -937,7 +937,7 @@ function dayChart(days) {
 }
 
 // 上限（5 時間・週）の帯と、夜（日の入り〜日の出。東京）の背景。PC の状況の limits から（20261121-dashboard-improve D4）。
-// 行 = roster.md の「AI のアカウント」（未記入なら PC ごと）。窓の始まりは記録に無いので、解除時刻から窓の長さを引いた推定
+// 行 = roster.md の「AI のアカウント」（未記入なら PC ごと）。ウィンドウの始まりは記録に無いので、解除時刻からウィンドウの長さを引いた推定
 function limitBlock({ pcs, roster, now }) {
   const t0 = new Date(now);
   const from = new Date(t0.getFullYear(), t0.getMonth(), t0.getDate() - 6).getTime();
@@ -968,20 +968,20 @@ function limitBlock({ pcs, roster, now }) {
       svg('text', { class: 'row-name', x: 0, y: y + laneH - 1 }, r.name, svg('title', {}, r.agents.join(', '))),
       svg('text', { class: 'axis', x: L - 6, y: lanes.seven_day + laneH - 2, 'text-anchor': 'end' }, '週'),
       svg('text', { class: 'axis', x: L - 6, y: lanes.five_hour + laneH - 2, 'text-anchor': 'end' }, '5 時間'));
-    // 推定の窓（薄い色・破線）を先に描き、記録のある窓をその上に重ねる
+    // 推定のウィンドウ（薄い色・破線）を先に描き、記録のあるウィンドウをその上に重ねる
     for (const b of r.estimates || []) {
       const label = b.kind === 'five_hour' ? '5 時間' : '週';
       chart.append(svg('rect', {
         class: `band est k-${b.kind}${b.active ? ' active' : ''}`,
         x: x(b.x0), y: lanes[b.kind], width: Math.max(2, x(b.x1) - x(b.x0)), height: laneH, rx: 2,
-      }, svg('title', {}, `${r.name}: ${label}の窓（推定。解除のたびに再開した場合）${fmt(b.start)} 〜 ${fmt(b.reset)}${b.active ? '・いまの窓' : ''}`)));
+      }, svg('title', {}, `${r.name}: ${label}のウィンドウ（推定。解除のたびに再開した場合）${fmt(b.start)} 〜 ${fmt(b.reset)}${b.active ? '・現在のウィンドウ' : ''}`)));
     }
     for (const b of r.bands) {
       const label = b.kind === 'five_hour' ? '5 時間' : '週';
       chart.append(svg('rect', {
         class: `band k-${b.kind}${b.hit ? ' hit' : ''}${b.active ? ' active' : ''}`,
         x: x(b.x0), y: lanes[b.kind], width: Math.max(2, x(b.x1) - x(b.x0)), height: laneH, rx: 2,
-      }, svg('title', {}, `${r.name}: ${label}の窓 開始（推定）${fmt(b.start)} 〜 解除 ${fmt(b.reset)}${b.peak != null ? `・最大 ${Math.round(b.peak)}%` : ''}${b.hit ? '（上限に当たった）' : ''}${b.active ? '・いまの窓' : ''}`)));
+      }, svg('title', {}, `${r.name}: ${label}のウィンドウ 開始（推定）${fmt(b.start)} 〜 解除 ${fmt(b.reset)}${b.peak != null ? `・最大 ${Math.round(b.peak)}%` : ''}${b.hit ? '（上限に当たった）' : ''}${b.active ? '・現在のウィンドウ' : ''}`)));
     }
   });
   if (now >= from && now <= to) {
@@ -991,9 +991,9 @@ function limitBlock({ pcs, roster, now }) {
   const key = (cls, text) => el('span', { class: 'key' }, el('span', { class: `swatch ${cls}` }), text);
   return el('div', { class: 'limits' }, head,
     el('div', { class: 'scroll' }, chart),
-    el('p', { class: 'limit-legend sub' }, key('k-five_hour hit', '5 時間の窓'), key('k-seven_day hit', '週の窓'), key('miss', '上限に当たっていない窓'), key('est', '推定の窓'),
+    el('p', { class: 'limit-legend sub' }, key('k-five_hour hit', '5 時間のウィンドウ'), key('k-seven_day hit', '週のウィンドウ'), key('miss', '上限に当たっていないウィンドウ'), key('est', '推定のウィンドウ'),
       key('night', `夜（${SUN_PLACE.name}の日の入り〜日の出）`), key('now', 'いま')),
-    el('p', { class: 'note sub' }, '窓は、セッションの記録（上限に近づいた窓）と、ステータスラインが見た利用率（上の表の 5 時間・週と同じ値。上限に当たらなかった窓も含む）から描きます。窓の始まりは記録に無いので、解除時刻から窓の長さ（5 時間・7 日）を引いた推定です。破線の薄い窓は、記録のある窓を起点に、解除のたびにすぐ再開した場合（理想的な使い方）を仮定して前後と間を敷き詰めた推定です。行は roster.md の「AI のアカウント」ごと（未記入なら PC ごと）。'));
+    el('p', { class: 'note sub' }, 'ウィンドウは、セッションの記録（上限に近づいたウィンドウ）と、ステータスラインが見た利用率（上の表の 5 時間・週と同じ値。上限に当たらなかったウィンドウも含む）から描きます。ウィンドウの始まりは記録に無いので、解除時刻からウィンドウの長さ（5 時間・7 日）を引いた推定です。破線の薄いウィンドウは、記録のあるウィンドウを起点に、解除のたびにすぐ再開した場合（理想的な使い方）を仮定して前後と間を敷き詰めた推定です。行は roster.md の「AI のアカウント」ごと（未記入なら PC ごと）。'));
 }
 // エージェントの ID → roster.md の行
 function agentLink(id, roster, branch, files) {
@@ -1053,7 +1053,7 @@ function render({ branch, tasks, pcs, inbox, projects, roster, archivedCount, ag
     ...[[STATUS_JA.doing, counts.doing || 0, 'doing'], [STATUS_JA.waiting, counts.waiting || 0, 'waiting'], [STATUS_JA.review, counts.review || 0, 'review'], [STATUS_JA.blocked, counts.blocked || 0, 'blocked'], [STATUS_JA.ready, counts.ready || 0, 'ready'], ['受付の未整理', inbox.items.length, 'inbox'], ['緊急', urgent, 'urgent']]
       .map(([k, v, c]) => el('div', { class: `card c-${c}` + ((c === 'urgent' || c === 'blocked') && v ? ' alert' : '') }, el('div', { class: 'num' }, v), el('div', { class: 'label' }, k))),
   );
-  if (truncated) summary.append(el('p', { class: 'note' }, '※ ファイルが多く、一覧の一部しか読めませんでした'));
+  if (truncated) summary.append(el('p', { class: 'note' }, '※ ファイルが多く、一覧の一部しか読み込めませんでした'));
 
   // グラフ
   $('charts').replaceChildren(
@@ -1066,12 +1066,12 @@ function render({ branch, tasks, pcs, inbox, projects, roster, archivedCount, ag
   // ビジュアル（カード・マトリックス・ツリーマップ）
   renderVisuals({ open, files, projects, branch, now });
 
-  // PC の「即時実行」の欄: 依頼中の印・前の依頼の結果・「いま実行」のボタン
+  // PC の「即時実行」の欄: 依頼中の印・前の依頼の結果・「今すぐ実行」のボタン
   const kickCell = (p) => {
     const id = String(p.agentId || '');
     const pending = (view && view.paths || []).includes(`state/kick/${id}.json`);
     const last = p.lastRequest;
-    const btn = ctx && ctx.canWrite && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id) ? el('button', { type: 'button', class: 'mini' }, 'いま実行') : null;
+    const btn = ctx && ctx.canWrite && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id) ? el('button', { type: 'button', class: 'mini' }, '今すぐ実行') : null;
     if (btn) btn.addEventListener('click', () => requestKick(id));
     return el('div', {}, btn,
       pending ? el('div', { class: 'sub warn' }, '依頼中（PC が見に行くのを待っている）') : null,
@@ -1083,12 +1083,12 @@ function render({ branch, tasks, pcs, inbox, projects, roster, archivedCount, ag
     const u = p.usage;
     if (!u) return el('td', { title: 'この PC では利用率を書き出していない（キットの install.ps1 -CaptureUsage）' }, el('span', { class: 'sub' }, '—'));
     const v = usageView(u[key], now);
-    // 5 時間の窓は、切れたあと次の窓が始まるまで、ステータスラインの JSON に出ない（キットの古い版では前の窓の値も消える）
-    if (!u[key]) return el('td', { title: key === 'fiveHour' ? '最後に書き出した時点の値に 5 時間の窓が無い（窓が切れたあと、まだ次の窓が始まっていない など）' : '最後に書き出した時点の値に週の窓が無い' }, el('span', { class: 'sub' }, '—'), el('div', { class: 'sub' }, '値なし'));
-    // 解除時刻を過ぎた窓は、読み込み時点の値（新しい窓なので 0%）を出す。前の窓の値と解除時刻は小さく添える
-    if (v.expired) return el('td', { title: '届いている値の窓は、読み込み時点で解除時刻を過ぎている。新しい窓の値は、PC がステータスラインの値を見回り（kick-poll.ps1）で push するまで届かない。その間は 0% と推定して出す（実際には使っていることがある）' },
+    // 5 時間のウィンドウは、切れたあと次のウィンドウが始まるまで、ステータスラインの JSON に出ない（キットの古い版では前のウィンドウの値も消える）
+    if (!u[key]) return el('td', { title: key === 'fiveHour' ? '最後に書き出した時点の値に 5 時間のウィンドウが無い（ウィンドウが切れたあと、まだ次のウィンドウが始まっていない など）' : '最後に書き出した時点の値に週のウィンドウが無い' }, el('span', { class: 'sub' }, '—'), el('div', { class: 'sub' }, '値なし'));
+    // 解除時刻を過ぎたウィンドウは、読み込み時点の値（新しいウィンドウなので 0%）を出す。前のウィンドウの値と解除時刻は小さく添える
+    if (v.expired) return el('td', { title: '届いている値のウィンドウは、読み込み時点で解除時刻を過ぎている。新しいウィンドウの値は、PC がステータスラインの値を見回り（kick-poll.ps1）で push するまで届かない。その間は 0% と推定して出す（実際には使っていることがある）' },
       el('span', { class: `usage u-${v.level}` }, v.pct),
-      el('div', { class: 'sub warn' }, `推定（窓の解除後の値がまだ届いていない。前の窓 ${v.prevPct || '?'}・${v.resetsAt} に解除）`),
+      el('div', { class: 'sub warn' }, `推定（ウィンドウの解除後の値がまだ届いていない。前のウィンドウ ${v.prevPct || '?'}・${v.resetsAt} に解除）`),
       u.capturedAt ? el('div', { class: 'sub' }, `値: ${ageText(u.capturedAt)}`) : null);
     return el('td', {},
       el('span', { class: `usage u-${v.level}` }, v.pct || '?'),
@@ -1233,7 +1233,7 @@ function render({ branch, tasks, pcs, inbox, projects, roster, archivedCount, ag
   $('main').hidden = false;
 }
 
-// ---- 完了（archive/）の節: 戻す・追記・写して起票（節を開いたときだけ、新しいものから読む） ----
+// ---- 完了（archive/）の節: 戻す・追記・コピーして起票（節を開いたときだけ、新しいものから読む） ----
 
 const DONE_PAGE = 20;            // 1 回に読む完了のタスクの数（API を 1 件 1 回）
 let doneShown = DONE_PAGE;       // 読む・出す数（「もっと読む」で増やす。読み込みのたびに戻す）
@@ -1252,8 +1252,8 @@ function renderDone({ files, projects, branch }) {
     const paths = [...donePaths].sort(byIdDesc).slice(0, doneShown);
     const unread = paths.filter((p) => !archivedTexts.has(p));
     if (unread.length) {
-      box.replaceChildren(el('p', { class: 'note' }, `読んでいます…（${unread.length} 件。API を ${unread.length} 回）`));
-      readArchived(unread).then(draw, (e) => box.replaceChildren(el('p', { class: 'status error' }, `読めませんでした（${e.status || e.message}）。「読み直す」からやり直してください`)));
+      box.replaceChildren(el('p', { class: 'note' }, `読み込み中…（${unread.length} 件。API を ${unread.length} 回）`));
+      readArchived(unread).then(draw, (e) => box.replaceChildren(el('p', { class: 'status error' }, `読み込めませんでした（${e.status || e.message}）。「再読み込み」からやり直してください`)));
       return;
     }
     const rows = paths.map((p) => archivedCache.get(p)).filter(Boolean);
@@ -1272,11 +1272,11 @@ function renderDone({ files, projects, branch }) {
     let more = null;
     if (total > doneShown) {
       const n = Math.min(DONE_PAGE, total - doneShown);
-      more = el('button', { type: 'button', class: 'mini' }, `もっと読む（次の ${n} 件。API を ${n} 回）`);
+      more = el('button', { type: 'button', class: 'mini' }, `さらに読み込む（次の ${n} 件。API を ${n} 回）`);
       more.addEventListener('click', () => { doneShown += DONE_PAGE; draw(); });
     }
     box.replaceChildren(
-      el('p', { class: 'sub' }, `新しい順（タスク ID の日付）に ${rows.length} / ${total} 件。「戻す」は archive/ から tasks/ に移して担当を空にします。「写して起票」は依頼（原文）を写した新しいタスクを作ります（完了か否かによらない）`),
+      el('p', { class: 'sub' }, `新しい順（タスク ID の日付）に ${rows.length} / ${total} 件。「戻す」は archive/ から tasks/ に移して担当を空にします。「コピーして起票」は依頼（原文）を写した新しいタスクを作ります（完了か否かによらない）`),
       el('div', { class: 'scroll' }, table), more ? el('p', {}, more) : null);
   };
   if (fold.open) draw();
@@ -1296,13 +1296,13 @@ function addendumButton(t) {
   return b;
 }
 
-// 写して起票（完了か否かによらない）。getText は元のタスクの本文を返す
+// コピーして起票（完了か否かによらない）。getText は元のタスクの本文を返す
 function copyButton(t, getText) {
-  const b = el('button', { type: 'button', class: 'mini', title: '依頼（原文）を写して、新しいタスクを作る' }, '写して起票');
+  const b = el('button', { type: 'button', class: 'mini', title: '依頼（原文）を写して、新しいタスクを作る' }, 'コピーして起票');
   b.addEventListener('click', () => {
     if (!ctx || !ctx.canWrite || busy || !newRequestForm) return;
     const text = getText();
-    if (text == null) { setStatus('元のタスクの本文が読めていません。「読み直す」からやり直してください', 'error'); return; }
+    if (text == null) { setStatus('元のタスクの本文が読めていません。「再読み込み」からやり直してください', 'error'); return; }
     newRequestForm.prefill(copyRequest(text, { id: t.id, path: t.path }));
     openNewRequest();
   });
@@ -1324,12 +1324,12 @@ function openReopen(t) {
   const note = el('input', { name: 'log', placeholder: '（任意）ログに残すメモ', spellcheck: 'false' });
   const row = (label, input, sub) => el('label', { class: 'field' }, el('span', {}, label), input, sub ? el('span', { class: 'sub' }, sub) : null);
   const msg = el('p', { class: 'status', role: 'status' });
-  const next = el('button', { type: 'button', class: 'primary' }, '差分を見る');
-  const cancel = el('button', { type: 'button' }, 'やめる');
+  const next = el('button', { type: 'button', class: 'primary' }, '差分を表示');
+  const cancel = el('button', { type: 'button' }, 'キャンセル');
   cancel.addEventListener('click', () => dlg.close());
   next.addEventListener('click', () => {
     try {
-      if (ctx.blobs.has(to)) throw new Error(`${to} がすでにあります。「読み直す」で確かめてください`);
+      if (ctx.blobs.has(to)) throw new Error(`${to} がすでにあります。「再読み込み」で確認してください`);
       const after = reopenTask(text, { status: status.value, assignee: assignee.value, addendum: addendum.value, log: note.value, who: WHO() });
       confirmAndSend(`戻すの確認: ${t.id}`, [
         { path: t.path, before: text, after: '', remove: true },
@@ -1359,8 +1359,8 @@ function openAddendum(t) {
   const dlg = $('dialog');
   const addendum = el('textarea', { name: 'addendum', rows: '6', placeholder: '「依頼（原文）」の下に日付つきで足す', spellcheck: 'false' });
   const msg = el('p', { class: 'status', role: 'status' });
-  const next = el('button', { type: 'button', class: 'primary' }, '差分を見る');
-  const cancel = el('button', { type: 'button' }, 'やめる');
+  const next = el('button', { type: 'button', class: 'primary' }, '差分を表示');
+  const cancel = el('button', { type: 'button' }, 'キャンセル');
   cancel.addEventListener('click', () => dlg.close());
   next.addEventListener('click', () => {
     try {
@@ -1424,12 +1424,12 @@ function buildNewRequestForm(roster) {
   f.dest.addEventListener('change', sync);
   sync();
   const msg = el('p', { class: 'status', role: 'status' });
-  const next = el('button', { type: 'button', class: 'primary' }, '差分を見る');
+  const next = el('button', { type: 'button', class: 'primary' }, '差分を表示');
   const cancel = el('button', { type: 'button' }, '閉じる（入力は残す）');
   cancel.addEventListener('click', () => $('dialog').close());
   const form = {
     node: el('div', { class: 'dlg-body new-request' },
-      el('p', { class: 'note' }, '依頼を指令リポジトリに書きます。送る前に差分を見せます。緊急（urgent）は、作業中のエージェントが中断して先に行います（AGENTS.md 7.2）。単独（solo）は、作業中のタスクの区切りのあと高より先に行い、その着手中は同じアカウントでほかのセッションを動かしません（7.3）。'),
+      el('p', { class: 'note' }, '依頼を指令リポジトリに書きます。送信する前に差分を見せます。緊急（urgent）は、作業中のエージェントが中断して先に行います（AGENTS.md 7.2）。単独（solo）は、作業中のタスクの区切りのあと高より先に行い、その着手中は同じアカウントでほかのセッションを動かしません（7.3）。'),
       agents,
       el('div', { class: 'fields' },
         row('書く先', f.dest), row('案件', f.project), row('件名', f.title), slugRow,
@@ -1438,7 +1438,7 @@ function buildNewRequestForm(roster) {
       msg, el('div', { class: 'dlg-actions' }, cancel, next)),
     focus: () => (f.project.value ? f.title : f.project).focus(),
     reset: () => { f.title.value = ''; f.slug.value = ''; f.body.value = ''; msg.textContent = ''; },
-    // 写して起票: 入力欄を元のタスクの値で埋める（書く先はタスクファイル。短い名前は空にして選ばせる）
+    // コピーして起票: 入力欄を元のタスクの値で埋める（書く先はタスクファイル。短い名前は空にして選ばせる）
     prefill: (v) => {
       f.dest.value = 'task'; sync();
       if (ctx.projectIds.includes(v.project)) f.project.value = v.project;
@@ -1494,7 +1494,7 @@ function renderVisuals({ open, files, projects, branch, now }) {
 const GANTT_PERIODS = [1, 3, 7, 14, 30];   // 期間の選択肢（日）。1 = 今日だけ（3 時間ごとの目盛り）
 const GANTT_DEFAULT = 14;
 const GANTT_LIMIT = 20;           // 最初に出す行の数（新しい順）。「すべて表示」で残りを開く（ブラウザに覚える）
-const GANTT_ARCHIVE_MAX = 40;    // 完了を読むのは、ID の日付が窓の始まりより期間ぶん前までのものを、新しい順にこの数まで
+const GANTT_ARCHIVE_MAX = 40;    // 完了を読むのは、ID の日付がウィンドウの始まりより期間ぶん前までのものを、新しい順にこの数まで
 let archivedCache = null;        // 読んだ完了のタスク（パス → タスク。読み込みのたびに消す）
 let archivedTexts = new Map();   // 読んだ完了のタスクの本文（パス → 本文。戻す・追記に使う）
 
@@ -1549,11 +1549,11 @@ function ganttBlock({ open, files, branch, now }) {
     if (missing.length) {
       more = el('button', { type: 'button', class: 'mini gantt-more' }, `完了したタスクも読む（${missing.length} 件。API を ${missing.length} 回）`);
       more.addEventListener('click', async () => {
-        more.disabled = true; more.textContent = '読んでいます…';
+        more.disabled = true; more.textContent = '読み込み中…';
         try {
           await readArchived(missing);
           draw();
-        } catch (e) { more.disabled = false; more.textContent = `読めませんでした（${e.status || e.message}）。もう一度`; }
+        } catch (e) { more.disabled = false; more.textContent = `読み込めませんでした（${e.status || e.message}）。もう一度`; }
       });
     }
     // 期間の切り替え（ブラウザに覚える）
@@ -1579,7 +1579,7 @@ function ganttBlock({ open, files, branch, now }) {
 
 const periodLabel = (days) => (days === 1 ? '今日' : `直近 ${days} 日`);
 
-// 完了（archive）のうち、ID の日付が窓の始まりより期間ぶん前以降のものを、新しい順に
+// 完了（archive）のうち、ID の日付がウィンドウの始まりより期間ぶん前以降のものを、新しい順に
 function archivedCandidates(paths, win, days) {
   const from = new Date(win.from - days * 24 * 3600 * 1000);
   const min = `${from.getFullYear()}${String(from.getMonth() + 1).padStart(2, '0')}${String(from.getDate()).padStart(2, '0')}`;
@@ -1663,7 +1663,7 @@ function contribBlock() {
   const details = document.querySelector('details[data-fold=visuals]');
   const start = () => {
     if (contribCache) { drawContrib(box); return; }
-    box.replaceChildren(el('p', { class: 'note' }, '読んでいます…'));
+    box.replaceChildren(el('p', { class: 'note' }, '読み込み中…'));
     contribLoading ||= fetchContributions().then((r) => { contribCache = r; }, (e) => { contribCache = { error: e }; }).finally(() => { contribLoading = null; });
     contribLoading.then(() => drawContrib(box));
   };
@@ -1699,7 +1699,7 @@ function drawContrib(box) {
   if (!contribCache) return;
   if (contribCache.error) {
     const e = contribCache.error;
-    box.replaceChildren(el('p', { class: 'status error' }, `読めませんでした（${[e.status, e.message || String(e)].filter(Boolean).join(': ')}）。トークンに組織の Members: Read-only があるか確かめてください。fine-grained のトークンでは、ほかの人の非公開の貢献は数えられないことがあります`));
+    box.replaceChildren(el('p', { class: 'status error' }, `読み込めませんでした（${[e.status, e.message || String(e)].filter(Boolean).join(': ')}）。トークンに組織の Members: Read-only があるか確認してください。fine-grained のトークンでは、ほかの人の非公開の貢献は数えられないことがあります`));
     return;
   }
   const C = 11, G = 2, LEFT = 0, TOP = 14;
@@ -1811,9 +1811,9 @@ function renderOpenPrs({ tasks, projects }) {
   const details = document.querySelector('details[data-fold=prs]');
   const start = () => {
     if (openPrsCache) { drawOpenPrs(box, tasks, projects); return; }
-    box.replaceChildren(el('p', { class: 'note' }, `${repos.length} のリポジトリを読んでいます…`));
+    box.replaceChildren(el('p', { class: 'note' }, `${repos.length} のリポジトリを読み込み中…`));
     openPrsLoading ||= fetchOpenPrs(repos).then((r) => { openPrsCache = r; }).finally(() => { openPrsLoading = null; });
-    openPrsLoading.then(() => { if (box.isConnected) drawOpenPrs(box, tasks, projects); }, (e) => box.replaceChildren(el('p', { class: 'status error' }, `読めませんでした（${e.message || e}）`)));
+    openPrsLoading.then(() => { if (box.isConnected) drawOpenPrs(box, tasks, projects); }, (e) => box.replaceChildren(el('p', { class: 'status error' }, `読み込めませんでした（${e.message || e}）`)));
   };
   if (details && details.open) start();
   else {
@@ -1843,7 +1843,7 @@ function drawOpenPrs(box, tasks, projects) {
   rows.sort((a, b) => String(b.p.updated_at).localeCompare(String(a.p.updated_at)));
   const unreadable = openPrsCache.repos.filter((r) => !r.prs);
   const noPush = openPrsCache.repos.filter((r) => r.canPush === false && r.prs && r.prs.length).map((r) => r.full);
-  const head = el('p', { class: 'sub' }, `${openPrsCache.repos.length - unreadable.length} のリポジトリに、開いている PR が ${rows.length} 件（読み直しはヘッダーの「読み直す」）`);
+  const head = el('p', { class: 'sub' }, `${openPrsCache.repos.length - unreadable.length} のリポジトリに、開いている PR が ${rows.length} 件（再読み込みはヘッダーの「再読み込み」）`);
   const pushNote = noPush.length ? el('p', { class: 'sub warn-text' }, `${ctx.login} が書き込めないリポジトリ（ここからはマージできない。トークンではなくアカウントの権限）: ${noPush.join('、')}。「開く」「URL」から、書き込めるアカウントで GitHub を開いてください`) : null;
   const table = rows.length ? el('div', { class: 'scroll' }, el('table', { class: 'open-prs' },
     el('thead', {}, el('tr', {}, ...['リポジトリ', 'PR', '作成', 'ブランチ', '更新', 'タスク', '操作'].map((h) => el('th', {}, h)))),
@@ -1869,7 +1869,7 @@ function drawOpenPrs(box, tasks, projects) {
 
 function editButton(t) {
   const unanswered = t.questions.filter((q) => !q.answer).length;
-  const b = el('button', { type: 'button', class: 'mini' + (unanswered ? ' primary' : '') }, unanswered ? `回答する（${unanswered}）` : '書き換える');
+  const b = el('button', { type: 'button', class: 'mini' + (unanswered ? ' primary' : '') }, unanswered ? `回答する（${unanswered}）` : '編集');
   b.addEventListener('click', () => openEditor(t));
   return b;
 }
@@ -1918,7 +1918,7 @@ async function readPullVerdict(x) {
 }
 
 // マージの流れ: マージ待ち（review）のタスクの PR を、案件を横断して優先度の順に並べ、1 件ずつ レビュー → 承認 → マージ → 次へ と進める。
-// マージは openMerge（方法を選んで確かめる画面）で行う。マージすると、その PR は順番待ちから外れ、次の PR に進む
+// マージは openMerge（方法を選んで確認する画面）で行う。マージすると、その PR は順番待ちから外れ、次の PR に進む
 function renderMergeFlow({ tasks, projects, branch }) {
   const box = $('mergeFlow');
   if (!box || !tasks || !ctx) return;
@@ -1943,22 +1943,22 @@ function renderMergeFlow({ tasks, projects, branch }) {
     el('div', {}, el('strong', {}, link(cur.url, cur.label)), ' ', el('span', { class: 'sub' }, `（${queue.indexOf(cur) + 1} / ${queue.length} 件目）`)),
     el('div', { class: 'sub' }, el('span', { class: 'pr-' + t.priority }, PRIORITY_JA[t.priority] || t.priority), '・', t.project, '・', link(blobUrl(branch, t.path), t.title || t.id)));
   const body = el('div', { class: 'flow-body' });
-  const skip = el('button', { type: 'button', class: 'mini' }, '飛ばして次へ');
+  const skip = el('button', { type: 'button', class: 'mini' }, 'スキップ');
   skip.disabled = queue.length < 2;
   skip.addEventListener('click', () => { const i = queue.indexOf(cur); flowSelected = queue[(i + 1) % queue.length].url; rerender(); });
   if (step === 0) {
     const diff = el('a', { href: `${cur.url}/files`, class: 'btn-link' }, '差分を GitHub で開く');
-    const ok = el('button', { type: 'button', class: 'primary' }, '確かめた（承認へ）');
+    const ok = el('button', { type: 'button', class: 'primary' }, '確認済み（承認へ）');
     ok.addEventListener('click', () => { setFlowProgress(cur.url, { reviewed: true, label: cur.label }); rerender(); });
-    body.append(el('p', {}, 'PR の変更（差分）を確かめます。確かめたら「確かめた」を押します'), el('div', { class: 'ops' }, diff, ok, skip));
+    body.append(el('p', {}, 'PR の変更（差分）を確認します。確認したら「確認済み」を押します'), el('div', { class: 'ops' }, diff, ok, skip));
   } else if (step === 1) {
     const v = flowVerdicts.get(cur.url);
-    const read = el('button', { type: 'button' }, v ? '読み直す' : '検査とマージできるかを読む');
+    const read = el('button', { type: 'button' }, v ? '再読み込み' : '検査とマージできるかを読む');
     read.addEventListener('click', async () => {
       if (busy) return;
-      read.disabled = true; read.textContent = '読んでいます…';
+      read.disabled = true; read.textContent = '読み込み中…';
       try { flowVerdicts.set(cur.url, await readPullVerdict(cur)); }
-      catch (e) { flowVerdicts.set(cur.url, { error: e.status ? `読めません（${e.status}）。トークンの対象リポジトリと Pull requests の権限を確かめてください` : (e.message || String(e)) }); }
+      catch (e) { flowVerdicts.set(cur.url, { error: e.status ? `読めません（${e.status}）。トークンの対象リポジトリと Pull requests の権限を確認してください` : (e.message || String(e)) }); }
       rerender();
     });
     const back = el('button', { type: 'button', class: 'mini' }, 'レビューに戻る');
@@ -1976,7 +1976,7 @@ function renderMergeFlow({ tasks, projects, branch }) {
     approve.addEventListener('click', () => { setFlowProgress(cur.url, { approved: true }); rerender(); });
     body.append(el('div', { class: 'ops' }, read, approve, back, skip));
   } else {
-    const go = el('button', { type: 'button', class: 'primary' }, 'マージする（方法を選んで確かめる）');
+    const go = el('button', { type: 'button', class: 'primary' }, 'マージする（方法を選んで確認する）');
     go.addEventListener('click', () => openMerge(t, cur));
     const back = el('button', { type: 'button', class: 'mini' }, '承認に戻る');
     back.addEventListener('click', () => { setFlowProgress(cur.url, { approved: false }); rerender(); });
@@ -2031,21 +2031,21 @@ function mergeButton(t, x) {
   return el('span', { class: 'pr-actions' }, b, prPageButtons(x, true));
 }
 
-// PR のページを GitHub で開くボタンと、URL を写すボタン（このページのトークンのアカウントでマージできないとき、
+// PR のページを GitHub で開くボタンと、URL をコピーボタン（このページのトークンのアカウントでマージできないとき、
 // 別の端末・別のアカウントで開くため）。compact は表の中の小さな形
 function prPageButtons(x, compact = false) {
   const open = el('a', { href: x.url, class: 'btn-link' + (compact ? ' mini' : ''), title: `${x.label} を GitHub で開く（新しいタブ）` }, compact ? '開く' : 'GitHub で開く');
-  const copy = el('button', { type: 'button', class: compact ? 'mini' : '', title: `${x.label} の URL を写す（別の端末で開くため）` }, compact ? 'URL' : 'URL を写す');
+  const copy = el('button', { type: 'button', class: compact ? 'mini' : '', title: `${x.label} の URL をコピー（別の端末で開くため）` }, compact ? 'URL' : 'URL をコピー');
   copy.addEventListener('click', async () => {
     const label = copy.textContent;
     let ok = false;
     try { await navigator.clipboard.writeText(x.url); ok = true; } catch { }
     if (!ok) {
       // クリップボードが使えない環境（http・権限なし）では、URL を選んだ状態で見せる
-      window.prompt('URL を写してください', x.url);
+      window.prompt('URL をコピーしてください', x.url);
       return;
     }
-    copy.textContent = '写しました';
+    copy.textContent = 'コピーしました';
     setTimeout(() => { copy.textContent = label; }, 1500);
   });
   return el('span', { class: 'pr-page' }, open, copy);
@@ -2057,7 +2057,7 @@ async function openMerge(t, x) {
   const pr = parsePrUrl(x.url);
   if (!pr) return;
   const dlg = $('dialog');
-  const msg = el('p', { class: 'status', role: 'status' }, '読んでいます…');
+  const msg = el('p', { class: 'status', role: 'status' }, '読み込み中…');
   const cancel = el('button', { type: 'button' }, '閉じる');
   cancel.addEventListener('click', () => dlg.close());
   dlg.replaceChildren(el('div', { class: 'dlg-head' }, el('h2', {}, `PR: ${x.label}`), closeX(dlg)), msg, el('div', { class: 'dlg-actions' }, cancel));
@@ -2106,7 +2106,7 @@ async function openMerge(t, x) {
   go.addEventListener('click', async () => {
     if (busy) return;
     busy = true; go.disabled = true; cancel.disabled = true;
-    msg.className = 'status'; msg.textContent = 'マージしています…';
+    msg.className = 'status'; msg.textContent = 'マージ中…';
     let merged;
     try {
       // head の sha を付ける: 見た後に push が入っていたら、GitHub が断る（409）
@@ -2145,7 +2145,7 @@ async function openMerge(t, x) {
   });
   dlg.replaceChildren(el('div', { class: 'dlg-head' }, el('h2', {}, `PR: ${x.label}`), closeX(dlg)), el('div', { class: 'dlg-body' }, facts,
     el('p', { class: 'sub' }, t
-      ? `タスク ${t.id} から。マージすると、タスクがマージ待ち・判断待ちなら作業中（doing）に戻し、エージェントが残りを確かめて完了にします（このページは finish をしません）`
+      ? `タスク ${t.id} から。マージすると、タスクがマージ待ち・判断待ちなら作業中（doing）に戻し、エージェントが残りを確認して完了にします（このページは finish をしません）`
       : '関係するタスクが見つかりません（タスクの成果物に、この PR の URL が書かれていない）。マージしてもタスクのログには残りません')),
   msg, el('div', { class: 'dlg-actions' }, cancel, info.merged || info.state !== 'open' ? null : method, info.merged || info.state !== 'open' ? null : go, prPageButtons(x)));
 }
@@ -2153,14 +2153,14 @@ async function openMerge(t, x) {
 function showError(e) {
   let msg = e.message || String(e);
   if (e.status === 401) msg = 'トークンが無効か、期限が切れています（401）。作り直して入れ直してください';
-  else if (e.status === 404 || e.status === 403) msg = `${CONFIG.owner}/${CONFIG.repo} を読めません（${e.status}）。トークンの対象リポジトリと Contents の権限を確かめてください`;
+  else if (e.status === 404 || e.status === 403) msg = `${CONFIG.owner}/${CONFIG.repo} を読めません（${e.status}）。トークンの対象リポジトリと Contents の権限を確認してください`;
   setStatus(msg, 'error');
   $('main').hidden = true;
   $('newRequestBtn').hidden = true;
   $('tokenBox').open = true;
 }
 
-// 折りたためる節の開閉を、このブラウザに覚えさせる
+// 折りたためる節の開閉を、このブラウザに保存する
 function restoreFolds() {
   const folds = prefs.get('folds') || {};
   for (const d of document.querySelectorAll('details.fold[data-fold]')) {
@@ -2228,7 +2228,7 @@ function init() {
   });
   $('reload').addEventListener('click', () => { const t = loadToken(); if (t) reloadAll(t); else setStatus('トークンを入れてください'); });
   setupAutoReload();
-  $('forget').addEventListener('click', () => { clearToken(); ctx = null; if ($('dialog').open) $('dialog').close(); $('main').hidden = true; $('newRequestBtn').hidden = true; setStatus('トークンを消しました'); });
+  $('forget').addEventListener('click', () => { clearToken(); ctx = null; if ($('dialog').open) $('dialog').close(); $('main').hidden = true; $('newRequestBtn').hidden = true; setStatus('トークンを削除しました'); });
   $('newRequestBtn').addEventListener('click', openNewRequest);
   restoreFolds();
   const t = loadToken();

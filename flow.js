@@ -7,7 +7,7 @@ const STAGE_HINT = [
   '着手を待っている（下書き・Claude 着手待ち）',
   'Claude が作業している（判断待ち・停止を含む）',
   'PR を出して、利用者のレビューとマージを待っている',
-  'マージ済み。Claude が残りを確かめて完了にするのを待っている',
+  'マージ済み。Claude が残りを確認して完了にするのを待っている',
   '完了・取りやめ・アーカイブ',
 ];
 export function stageHint(i) { return STAGE_HINT[i] || ''; }
