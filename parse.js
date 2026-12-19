@@ -215,20 +215,30 @@ export function parseQuestions(text) {
   let cur = null;
   lines.forEach((l, i) => {
     if (/^## /.test(l)) { inSec = l.slice(3).trim() === '利用者への質問と回答'; cur = null; return; }
+    if (/^#{1,3} /.test(l) && !/^###\s+Q\d/.test(l)) { cur = null; if (/^#{1,2} /.test(l)) return; }
     if (!inSec) return;
     if (/^\s*```/.test(l)) { fence = !fence; return; }
     if (fence || /^\s*<!--/.test(l)) return;
-    const q = /^-\s*(Q\d+)(?![\w])\s*(.*)$/.exec(l);
+    // 質問は `- Q1（日付、書き手）: …` の箇条書き（決まりの形）。`### Q1（日付）…` の見出しの形も読む（20261219-dashboard-answer-conflict）
+    const q = /^-\s*(Q\d+)(?![\w])\s*(.*)$/.exec(l) || /^###\s+(Q\d+)(?![\w])\s*(.*)$/.exec(l);
     if (q) {
-      cur = { id: q[1], question: q[2].replace(/^[（(][^）)]*[）)]\s*/, '').replace(/^[:：]\s*/, '').trim(), answer: '', answerLine: -1, line: i, details: [] };
+      cur = { id: q[1], question: q[2].replace(/^[（(][^）)]*[）)]\s*/, '').replace(/^[:：]\s*/, '').trim(), answer: '', answerLine: -1, line: i, last: i, details: [], heading: l.startsWith('#') };
       out.push(cur);
       return;
     }
-    // 「回答」とコロンの間の括弧書き（日付・書き手。例 `  - 回答（2026-12-04、利用者）: …`）も許す（20261210-answer-format）
-    const a = /^\s+-\s*回答(?:\s*[（(][^）)]*[）)])?\s*[:：]\s*(.*)$/.exec(l);
-    if (a && cur && cur.answerLine < 0) { cur.answer = a[1].trim(); cur.answerLine = i; return; }
+    if (!cur) return;
+    // 「回答」とコロンの間の括弧書き（日付・書き手。例 `  - 回答（2026-12-04、利用者）: …`）も許す（20261210-answer-format）。
+    // 見出しの形では、字下げの無い `回答: …`・`- 回答: …` も回答の行とみなす
+    const a = (cur.heading ? /^\s*(?:-\s*)?回答(?:\s*[（(][^）)]*[）)])?\s*[:：]\s*(.*)$/ : /^\s+-\s*回答(?:\s*[（(][^）)]*[）)])?\s*[:：]\s*(.*)$/).exec(l);
+    if (a && cur.answerLine < 0) { cur.answer = a[1].trim(); cur.answerLine = i; cur.last = i; return; }
+    if (cur.heading) {
+      // 見出しの形: 次の見出し（## は上で区切る）か、質問でない行（- 指示 …）まで。空行は飛ばす
+      if (/^-\s*指示/.test(l)) { cur = null; return; }
+      if (/\S/.test(l)) { cur.details.push(l.trim().replace(/^-\s*/, '')); cur.last = i; }
+      return;
+    }
     // 質問の下の字下げした行（PR の URL・選択肢など）。2 つめ以降の回答の行も含める。質問でない行（- 指示 …）で区切る
-    if (cur && /^\s+\S/.test(l)) cur.details.push(l.trim().replace(/^-\s*/, ''));
+    if (/^\s+\S/.test(l)) { cur.details.push(l.trim().replace(/^-\s*/, '')); cur.last = i; }
     else if (/^\S/.test(l)) cur = null;
   });
   return out;

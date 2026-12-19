@@ -1,7 +1,7 @@
 // 指令リポジトリのタスクファイルを書き換えるための、純粋な関数（ブラウザでも Node.js の試験でも使う）。
 // どれも「元の文字列 → 新しい文字列」で、通信はしない。書き込み（コミット）は app.js が行う。
 // 形は auto-loop スキルの決まり（指令リポジトリの AGENTS.md 3 章）に合わせる。
-import { parseQuestions, compareInPriority, flagValue } from './parse.js';
+import { parseQuestions, parseFrontMatter, compareInPriority, flagValue } from './parse.js';
 
 export const PRIORITIES = ['urgent', 'solo', 'high', 'normal', 'low'];
 export const STATUSES = ['draft', 'ready', 'doing', 'waiting', 'review', 'blocked', 'done', 'dropped'];
@@ -74,8 +74,22 @@ export function setAnswer(text, qid, answer) {
   if (!body) throw new Error('回答が空です');
   const row = `  - 回答: ${body}`;
   if (q.answerLine >= 0) lines[q.answerLine] = row;
-  else lines.splice(q.line + 1, 0, row);
+  // 回答の行が無ければ、質問のまとまり（字下げの行・見出しの形の本文）の後ろに足す（answer.ps1 と同じ位置）
+  else lines.splice((q.last ?? q.line) + 1, 0, row);
   return lines.join(eolOf(src));
+}
+
+// 確認の画面で競合したとき（読んだ後に、エージェントなどが同じファイルを書き換えた）、最新の内容に入力を当て直す。
+// 先頭の項目は、利用者が書き換えの画面で変えたもの（読んだ時点の値と違うもの）だけを当てる。
+// 変えていない項目まで当てると、その間にエージェントが変えた値（status など）を読んだ時点の値に戻してしまう
+export function rebaseTaskEdits(original, latest, edits, opts = {}) {
+  const fmOrig = parseFrontMatter(original);
+  const front = {};
+  for (const [k, v] of Object.entries(edits.front || {})) {
+    const nv = v === null ? null : oneLine(v);
+    if ((fmOrig[k] ?? null) !== nv && !(nv === null && !(k in fmOrig))) front[k] = v;
+  }
+  return applyTaskEdits(latest, { ...edits, front }, opts);
 }
 
 // 優先度ごとの列（並べ替えの画面）。priority → order（無いものは後ろ）→ 古い順

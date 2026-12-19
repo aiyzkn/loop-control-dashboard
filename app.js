@@ -11,7 +11,7 @@ import {
   DEP_JA, parseDepends, dependsText, dependencyState, dependencyIndex, dependents, dependencyCycles, parsePause,
 } from './parse.js';
 import {
-  PRIORITIES, STATUSES, STAGES, staleChanges, kickRequestPath, kickRequest, applyTaskEdits, flagFront, planReorder, priorityColumns, lineDiff, commitMessage, isoLocal,
+  PRIORITIES, STATUSES, STAGES, staleChanges, kickRequestPath, kickRequest, applyTaskEdits, rebaseTaskEdits, flagFront, planReorder, priorityColumns, lineDiff, commitMessage, isoLocal,
   MERGE_METHODS, parsePrUrl, summarizeChecks, mergeVerdict, githubRepos, taskForPr,
   normalizeSlug, newTaskId, inboxEntry, appendToInbox, renderTask,
   tasksPathOf, reopenTask, addendumOnly, copyRequest, linkSegments, withPrNotes, changesFromItems,
@@ -243,6 +243,18 @@ async function headOf(token, branch) {
 
 class Conflict extends Error {}
 
+// 競合のあと、1 つのファイルの最新を読み直し、手元の控え（本文と blob）を更新する。当て直し（rebuild）に使う
+async function refreshFile(path) {
+  const { token, branch } = ctx;
+  const head = await headOf(token, branch);
+  const entry = ((await gh(token, `${REPO()}/git/trees/${head.tree}?recursive=1`)).body.tree || []).find((e) => e.path === path);
+  if (!entry) throw new Error(`${path} が見つかりません（移動・削除された可能性があります）。「再読み込み」で確認してください`);
+  const text = (await gh(token, `${REPO()}/contents/${path.split('/').map(encodeURIComponent).join('/')}?ref=${head.sha}`, { raw: true })).body;
+  ctx.blobs.set(path, entry.sha);
+  if (ctx.texts) ctx.texts.set(path, text);
+  return text;
+}
+
 // changes = [{ path, content }]。読んだ時点から、書き換えるファイルがほかで変わっていたら、上書きせずに Conflict。
 // ほかのファイルだけが変わっていた（PC の状況の更新など）なら、最新の上に積む。
 // 先頭が手元の ctx.head と同じでも、必ず blob を比べる: 自分の書き込みのあと applyLocal が ctx.head を進めるが、
@@ -289,7 +301,8 @@ function writeError(e) {
 
 // 確認の画面: 差分を見せ、「送信」でコミットする。items = [{ path, before, after }]
 // back があれば「戻る」で前の画面へ、onSent は送れた後に呼ぶ
-function confirmAndSend(title, items, message, { back, onSent, note } = {}) {
+// rebuild があれば、競合（読んだ後に同じファイルがほかで変わった）のとき、最新の内容に入力を当て直した items を作り、確認の画面を出し直す
+function confirmAndSend(title, items, message, { back, onSent, note, rebuild } = {}) {
   const dlg = $('dialog');
   const body = el('div', { class: 'dlg-body' },
     note ? el('p', { class: 'note' }, note) : null,
@@ -311,8 +324,23 @@ function confirmAndSend(title, items, message, { back, onSent, note } = {}) {
       if (onSent) onSent();
       dlg.close();
     } catch (e) {
-      msg.className = 'status error';
-      msg.textContent = writeError(e);
+      if (e instanceof Conflict && rebuild) {
+        try {
+          msg.textContent = '最新の内容を読み込み中…';
+          const again = await rebuild();
+          busy = false;
+          if (!again) { msg.className = 'status'; msg.textContent = '最新の内容には、すでに同じ変更が入っています。閉じて「再読み込み」してください'; return; }
+          confirmAndSend(title, again, message, { back, onSent, rebuild,
+            note: [REBUILT_NOTE, note].filter(Boolean).join(' ') });
+          return;
+        } catch (e2) {
+          msg.className = 'status error';
+          msg.textContent = writeError(e2 instanceof Conflict ? e2 : e);
+        }
+      } else {
+        msg.className = 'status error';
+        msg.textContent = writeError(e);
+      }
     } finally {
       busy = false; send.disabled = false; cancel.disabled = false;
     }
@@ -327,6 +355,7 @@ function confirmAndSend(title, items, message, { back, onSent, note } = {}) {
 }
 
 const WHO = () => `dashboard:${ctx.login}`;
+const REBUILT_NOTE = '読み込んだ後に、ほかの書き込み（エージェントの記録など）でファイルが変わっていたため、最新の内容に入力を当て直しました。差分を確認して、もう一度 [送信] を押してください。';
 
 // マージ待ち（review）のタスクの PR の状態を読み、すべてマージ済み・閉じていれば、表示を「マージ済み・Claude 確認待ち」にする
 // （t.prsFinished。値の status は書き換えない。書き換えは利用者が「Claude に戻す」で行う。PC の kick.ps1 も同じ状態を検知してセッションを起こす）。
@@ -543,7 +572,7 @@ function openEditor(t) {
     const ans = {};
     for (const a of answers) if (a.input.value.trim()) { const v = a.input.value.trim(); ans[a.q.id] = `${isoLocal().slice(0, 10)}${/^[「『（(]/.test(v) ? '' : ' '}${v}`; }
     try {
-      const r = applyTaskEdits(text, {
+      const edits = {
         front: {
           priority: f.priority.value, status: f.status.value, stage: f.stage.value, assignee: f.assignee.value,
           ...flagFront({ paused: t.pausedRaw, keep_session: t.keepSessionRaw, chrome: t.chromeRaw }, { paused: f.paused.checked, pausedReason: f.pausedReason.value, keepSession: f.keepSession.checked, chrome: f.chrome.checked }),
@@ -552,12 +581,23 @@ function openEditor(t) {
         },
         answers: ans, log: note.value,
         instruction: withPrNotes(instruction.value, prItems.map(({ x, input }) => ({ label: x.label, url: x.url, text: input.value }))),
-      }, { who: WHO() });
+      };
+      const r = applyTaskEdits(text, edits, { who: WHO() });
       if (!r.changed) { msg.className = 'status'; msg.textContent = '変わったところがありません'; return; }
       const items = [{ path: t.path, before: text, after: r.text }];
-      const kicked = !!(target && autoKick.checked) && withKick(items, target.value, t.id);
+      const kickTo = target && autoKick.checked ? target.value : '';
+      const kicked = !!kickTo && withKick(items, kickTo, t.id);
+      // 競合したら、最新の内容に、利用者が変えた項目・回答・指示だけを当て直す
+      const rebuild = async () => {
+        const latest = await refreshFile(t.path);
+        const r2 = rebaseTaskEdits(text, latest, edits, { who: WHO() });
+        if (!r2.changed || r2.text === latest) return null;
+        const again = [{ path: t.path, before: latest, after: r2.text }];
+        if (kicked) withKick(again, kickTo, t.id);
+        return again;
+      };
       confirmAndSend(`書き換えの確認: ${t.id}`, items, commitMessage(ctx.login, kicked ? '書き換えと即時実行' : '書き換え', [t.id]),
-        { back: () => openEditor(t), note: kicked ? KICK_NOTE(target.value, t.id) : undefined });
+        { back: () => openEditor(t), note: kicked ? KICK_NOTE(kickTo, t.id) : undefined, rebuild });
     } catch (e) { msg.className = 'status error'; msg.textContent = e.message; }
   });
   dlg.replaceChildren(
