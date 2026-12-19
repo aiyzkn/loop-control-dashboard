@@ -108,6 +108,7 @@ tr.st-waiting td:first-child { color: var(--warn); }
 .flag-paused { color: var(--ph-blocked); border-style: dashed; }
 .flag-keep { color: var(--ph-wait-approval); }
 .flag-chrome { color: var(--ph-wait-approval); }
+.flag-computer { color: var(--ph-wait-approval); font-style: italic; }
 .flag-deps { color: var(--ph-blocked); font-weight: 600; }
 .flag-dep { color: var(--ph-ready); }
 .flag-dep-warn { border-style: dashed; }

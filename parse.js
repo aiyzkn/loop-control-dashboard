@@ -77,6 +77,9 @@ export function parseTask(path, text) {
     // Claude in Chrome が要る（自動起動は、このタスクのためのセッションだけ --chrome で起こす。キットの kick.chrome）
     chrome: flagValue(fm.chrome),
     chromeRaw: fm.chrome,
+    // Claude Desktop の Computer use が要る（CLI のセッションでは進められない。自動起動は、このタスクのためにセッションを起こさない。キットの kick.ps1）
+    computerUse: flagValue(fm.computer_use),
+    computerUseRaw: fm.computer_use,
     lastLogBy: lastLogAuthor(section(text, 'ログ')),
     lastLogText: lastLogEvent(section(text, 'ログ')),
     questions: parseQuestions(text),

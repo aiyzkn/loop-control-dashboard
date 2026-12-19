@@ -72,3 +72,15 @@ test('競合の当て直し: 利用者が変えた項目と回答だけを、最
   assert.match(r.text, /\[agent\] checkpoint/);
   assert.equal(parseQuestions(r.text)[0].answer, 'すべて');
 });
+
+// 20261219-computer-use-setting: computer_use のフラグ
+import { parseTask } from '../parse.js';
+import { flagFront } from '../edit.js';
+
+test('computer_use: 読み取りと、書き換えの画面の付け外し', () => {
+  const t = parseTask('projects/x/tasks/20261219-a.md', '---\nid: 20261219-a\nstatus: ready\ncomputer_use: true\n---\n# a\n');
+  assert.equal(t.computerUse, true);
+  assert.deepEqual(flagFront({ computer_use: undefined }, { paused: false, keepSession: false, computerUse: true }).computer_use, 'true');
+  assert.equal(flagFront({ computer_use: 'true' }, { paused: false, keepSession: false, computerUse: false }).computer_use, '');
+  assert.equal('computer_use' in flagFront({}, { paused: false, keepSession: false }), false);
+});
