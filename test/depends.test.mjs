@@ -88,7 +88,8 @@ test('戻す: archived/ からも tasks/ に戻せる', () => {
 test('書き換え: depends を先頭に書き、空にすれば値を消す', () => {
   const text = '---\nstatus: ready\ndepends:\n---\n# x\n\n## ログ\n';
   const r = applyTaskEdits(text, { front: { depends: '先行 全て 完了 → 開始: a' } }, { who: 'u', now: '2026-12-05T21:00:00+09:00' });
-  assert.match(r.text, /^depends: 先行 全て 完了 → 開始: a$/m);
+  assert.match(r.text, /^depends: "先行 全て 完了 → 開始: a"$/m);   // 「: 」を含むので囲む
+  assert.equal(parseTask('projects/p/tasks/x.md', r.text).depends, '先行 全て 完了 → 開始: a');
   const r2 = applyTaskEdits(r.text, { front: { depends: '' } }, { who: 'u', now: '2026-12-05T21:00:00+09:00' });
   assert.match(r2.text, /^depends:$/m);
 });

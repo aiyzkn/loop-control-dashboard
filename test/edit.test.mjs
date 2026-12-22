@@ -1,7 +1,7 @@
 // node --test test/  （Node.js 18 以上。依存なし）
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseTask, parseQuestions, sortTasks, parseOrder } from '../parse.js';
+import { parseTask, parseFrontMatter, parseQuestions, sortTasks, parseOrder } from '../parse.js';
 import { setFrontMatter, appendLog, setAnswer, planReorder, priorityColumns, isoLocal, lineDiff, commitMessage, oneLine, applyTaskEdits,
   parsePrUrl, summarizeChecks, mergeVerdict, staleChanges, kickRequestPath, kickRequest } from '../edit.js';
 
@@ -82,7 +82,7 @@ test('先頭の書き換え・足す・消す。ほかの行と改行は保つ',
 test('値は 1 行にする（改行を入れて行を足せない）', () => {
   assert.equal(oneLine(' a\nstatus: done\r\n b '), 'a status: done b');
   const out = setFrontMatter(task, { assignee: 'x\n---\nstatus: done' });
-  assert.match(out, /^assignee: x --- status: done$/m);
+  assert.match(out, /^assignee: "x --- status: done"$/m);
   assert.equal(out.match(/^---$/gm).length, 2);
 });
 
@@ -387,4 +387,32 @@ test('一時停止・セッションを保つ: 先頭の値の読み取りと、
   assert.equal(applyTaskEdits(old, { front: flagFront({}, { paused: false, keepSession: false, chrome: false }) }, { who: 'x' }).changed, false);
   // 偽の値（false）のまま外すなら変えない
   assert.deepEqual(flagFront({ paused: 'false', keep_session: 'no' }, { paused: false, keepSession: false }), { paused: 'false', keep_session: 'no' });
+});
+
+test('先頭の値: YAML として読めない値だけを囲み、読むと元に戻る（20261223-frontmatter-yaml）', () => {
+  const quoted = ['pp-basis: x の改善提案', '先行 全て 完了 → 開始: a, b', '末尾がコロン:', 'a #b', '"引用" で始まる', "'x' で始まる", '[メモ] 件名', '- x', '@x', '`x`', 'a: "b" \\ c'];
+  const plain = ['デモのタスク', 'any', '2026-12-23T05:41:27+09:00', 'https://example.com/a:b', '記事: ではなく記事：の件'.replace(': ', '：'), 'C#の件', '途中の "引用" は囲まない', '-5', ''];
+  for (const v of quoted) {
+    const out = setFrontMatter(task, { title: v });
+    assert.match(out, /^title: ".*"$/m, v);
+    assert.equal(parseFrontMatter(out).title, v);
+    assert.equal(setFrontMatter(out, { title: v }), out);
+  }
+  for (const v of plain) {
+    const out = setFrontMatter(task, { title: v });
+    assert.equal(out.split('\n').find((l) => l.startsWith('title:')), `title: ${v}`.trimEnd());
+    assert.equal(parseFrontMatter(out).title, v);
+  }
+  assert.equal(parseFrontMatter('---\ntitle: 記事: 囲みの無い古い件名\n---\n').title, '記事: 囲みの無い古い件名');
+  assert.equal(parseFrontMatter("---\ntitle: 'it''s: x'\n---\n").title, "it's: x");
+});
+
+test('起票: 件名に「: 」や引用符があっても、ひな形の囲みの有無によらず正しく囲む。見出しには囲みを付けない', () => {
+  for (const line of ['title: {{title}}', 'title: "{{title}}"']) {
+    const tpl = `---\nid: {{id}}\n${line}\nproject: {{project}}\n---\n\n# {{title}}\n`;
+    const make = (title) => renderTask(tpl, { id: 'x', title, project: 'p', stage: 'propose', priority: 'low', request: 'r', now: 'n', agent: 'a' });
+    assert.match(make('p: "a" の件'), /^title: "p: \\"a\\" の件"$/m);
+    assert.match(make('p: "a" の件'), /^# p: "a" の件$/m);
+    assert.match(make('ふつうの件名'), /^title: ふつうの件名$/m);
+  }
 });
