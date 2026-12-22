@@ -1,6 +1,22 @@
 // 指令リポジトリ（loop-control）のファイルを読むための、純粋な関数（ブラウザでも Node.js の試験でも使う）。
 // 形は auto-loop スキル（aiyzkn/auto-loop-engineering の skills/auto-loop）の決まりに合わせる。
 
+// 先頭の値の囲み（YAML の "…" と '…'）を外す。囲みの形になっていない値は、そのまま返す（囲みの無い古いファイルも読む）
+export function unquoteValue(v) {
+  const s = String(v ?? '').trim();
+  if (/^"(?:[^"\\]|\\.)*"$/.test(s)) return s.slice(1, -1).replace(/\\(["\\])/g, '$1');
+  if (/^'(?:[^']|'')*'$/.test(s)) return s.slice(1, -1).replace(/''/g, "'");
+  return s;
+}
+
+// 先頭に書く値にする。そのまま書くと YAML として読めない値（「: 」を含む件名・依存など）だけを "…" で囲む。
+// キットの ConvertTo-FrontMatterScalar と同じ
+export function quoteValue(v) {
+  const s = String(v ?? '');
+  if (!/:(?:\s|$)|\s#|^[[\]{}&*!|>'"%@`,#]|^[-?](?:\s|$)/.test(s)) return s;
+  return '"' + s.replace(/[\\"]/g, '\\$&') + '"';
+}
+
 // タスクファイルの先頭（--- と --- の間）の「キー: 値」を読む
 export function parseFrontMatter(text) {
   const lines = String(text).split(/\r?\n/);
@@ -9,7 +25,7 @@ export function parseFrontMatter(text) {
   for (let i = 1; i < lines.length; i++) {
     if (lines[i] === '---') break;
     const m = /^([A-Za-z_][\w-]*):\s*(.*)$/.exec(lines[i]);
-    if (m) fm[m[1]] = m[2].trim();
+    if (m) fm[m[1]] = unquoteValue(m[2]);
   }
   return fm;
 }

@@ -1,7 +1,7 @@
 // 指令リポジトリのタスクファイルを書き換えるための、純粋な関数（ブラウザでも Node.js の試験でも使う）。
 // どれも「元の文字列 → 新しい文字列」で、通信はしない。書き込み（コミット）は app.js が行う。
 // 形は auto-loop スキルの決まり（指令リポジトリの AGENTS.md 3 章）に合わせる。
-import { parseQuestions, parseFrontMatter, compareInPriority, flagValue } from './parse.js';
+import { parseQuestions, parseFrontMatter, quoteValue, compareInPriority, flagValue } from './parse.js';
 
 export const PRIORITIES = ['urgent', 'solo', 'high', 'normal', 'low'];
 export const STATUSES = ['draft', 'ready', 'doing', 'waiting', 'review', 'blocked', 'done', 'dropped'];
@@ -17,7 +17,7 @@ export function oneLine(v) {
 const eolOf = (s) => (s.includes('\r\n') ? '\r\n' : '\n');
 
 // 先頭の「キー: 値」を書き換える。updates の値が null なら、そのキーを消す。無いキーは、閉じの --- の前に足す。
-// 先頭が無いファイルは変えない（例外を投げる）
+// YAML として読めない値は囲む（quoteValue）。先頭が無いファイルは変えない（例外を投げる）
 export function setFrontMatter(text, updates) {
   const src = String(text);
   const lines = src.split(/\r?\n/);
@@ -32,13 +32,13 @@ export function setFrontMatter(text, updates) {
       const v = rest[m[1]];
       delete rest[m[1]];
       if (v === null) continue;
-      head.push(`${m[1]}: ${oneLine(v)}`.trimEnd());
+      head.push(`${m[1]}: ${quoteValue(oneLine(v))}`.trimEnd());
     } else head.push(lines[i]);
   }
   for (const [k, v] of Object.entries(rest)) {
     if (v === null) continue;
     if (!/^[A-Za-z_][\w-]*$/.test(k)) throw new Error(`キーの名前が使えません: ${k}`);
-    head.push(`${k}: ${oneLine(v)}`.trimEnd());
+    head.push(`${k}: ${quoteValue(oneLine(v))}`.trimEnd());
   }
   return ['---', ...head, ...lines.slice(end)].join(eolOf(src));
 }
@@ -384,7 +384,7 @@ export function renderTask(template, { id, title, project, stage, priority, assi
   let out = String(template).replace(/\r\n/g, '\n');
   if (!out.includes('{{id}}')) throw new Error('ひな形（templates/task.md）の形が想定と違います');
   for (const [k, v] of Object.entries(map)) out = out.split(k).join(String(v));
-  return out;
+  return setFrontMatter(out, { title: t });   // 件名は、要るときだけ囲む（ひな形の囲みの有無によらない）
 }
 
 // ---- PR のマージ（GitHub だけ。GitLab の MR は対象外） ----
