@@ -15,7 +15,7 @@ import {
   MERGE_METHODS, parsePrUrl, summarizeChecks, mergeVerdict, githubRepos, taskForPr,
   normalizeSlug, newTaskId, inboxEntry, appendToInbox, renderTask,
   tasksPathOf, reopenTask, addendumOnly, copyRequest, linkSegments, withPrNotes, changesFromItems,
-  PAUSE_PATH, pauseUntil, pauseFile,
+  PAUSE_PATH, pauseUntil, pauseFile, bulkItems, commonValue,
 } from './edit.js';
 import { OPEN_STATUSES, projectSummary, matrix, shade, squarify, dayWindow, ganttRows, createdSeries, ribbonLayout, cumulative,
   calendarDays, sumDays, gridCells, timeTicks, limitRows, usageWindows, nightSpans, SUN_PLACE } from './viz.js';
@@ -244,15 +244,18 @@ async function headOf(token, branch) {
 class Conflict extends Error {}
 
 // 競合のあと、1 つのファイルの最新を読み直し、手元の控え（本文と blob）を更新する。当て直し（rebuild）に使う
-async function refreshFile(path) {
+const refreshFile = async (path) => (await refreshFiles([path])).get(path);
+// 複数のファイル（一括変更）。tree は 1 回だけ読み、本文は blob が変わったものだけ読む。返すのは Map(path → 最新の本文)
+async function refreshFiles(paths) {
   const { token, branch } = ctx;
   const head = await headOf(token, branch);
-  const entry = ((await gh(token, `${REPO()}/git/trees/${head.tree}?recursive=1`)).body.tree || []).find((e) => e.path === path);
-  if (!entry) throw new Error(`${path} が見つかりません（移動・削除された可能性があります）。「再読み込み」で確認してください`);
-  const text = (await gh(token, `${REPO()}/contents/${path.split('/').map(encodeURIComponent).join('/')}?ref=${head.sha}`, { raw: true })).body;
-  ctx.blobs.set(path, entry.sha);
-  if (ctx.texts) ctx.texts.set(path, text);
-  return text;
+  const sha = new Map(((await gh(token, `${REPO()}/git/trees/${head.tree}?recursive=1`)).body.tree || []).map((e) => [e.path, e.sha]));
+  const gone = paths.filter((p) => !sha.has(p));
+  if (gone.length) throw new Error(`${gone.join('、')} が見つかりません（移動・削除された可能性があります）。「再読み込み」で確認してください`);
+  const texts = await mapLimit(paths, 6, async (p) => (ctx.blobs.get(p) === sha.get(p) && ctx.texts && ctx.texts.has(p) ? ctx.texts.get(p)
+    : (await gh(token, `${REPO()}/contents/${p.split('/').map(encodeURIComponent).join('/')}?ref=${head.sha}`, { raw: true })).body));
+  paths.forEach((p, i) => { ctx.blobs.set(p, sha.get(p)); if (ctx.texts) ctx.texts.set(p, texts[i]); });
+  return new Map(paths.map((p, i) => [p, texts[i]]));
 }
 
 // changes = [{ path, content }]。読んだ時点から、書き換えるファイルがほかで変わっていたら、上書きせずに Conflict。
@@ -747,6 +750,109 @@ function moveTask(columns, id, toPriority, toIndex) {
     .finally(() => { busy = false; });
 }
 
+// ---- 選択モード（並べ替えの画面で、選んだタスクをまとめて書き換える。20261222-sort-panel-bulk-edit） ----
+// カードを 1 つ選ぶと始まり、選んだものが無くなる・カンバンの外を押す・Esc で終わる。描き直し（再読み込みなど）をまたいで保つ
+const selection = { ids: new Set(), values: {} };
+let syncSelection = () => {};   // 選択の変化を、描き直さずに画面へ映す（renderBoard が作り直す。描き直すとフォーカスが外れるため）
+const selecting = () => selection.ids.size > 0;
+function clearSelection() {
+  if (!selecting()) return;
+  selection.ids.clear(); selection.values = {};
+  syncSelection();
+}
+function toggleSelected(ids, on) {
+  if (busy) return;
+  for (const id of ids) if (on ?? !selection.ids.has(id)) selection.ids.add(id); else selection.ids.delete(id);
+  if (!selecting()) selection.values = {};
+  syncSelection();
+}
+
+// 選んだタスクの一括変更のバー（カンバンのすぐ上）。update() で、選択に合わせて中身を直す
+function bulkBar(open) {
+  const chosen = () => open.filter((t) => selection.ids.has(t.id));
+  const agents = [...new Set(['any', ...((view && view.roster) || []).map((r) => r.id), ...open.map((t) => t.assignee)].filter(Boolean))];
+  const named = (values, ja) => values.map((v) => [v, ja[v] || v]);
+  const defs = [
+    { key: 'priority', label: '優先度', get: (t) => t.priority, options: named(PRIORITIES, PRIORITY_JA) },
+    { key: 'stage', label: '段階', get: (t) => t.stage, options: named(STAGES, BULK_STAGE_JA) },
+    { key: 'assignee', label: '割り当て', get: (t) => t.assignee, options: named(agents, { any: 'だれでも（any）' }) },
+    // 完了・取りやめは、archive/ への移動と担当の解放が要るので、ここでは選べない（エージェントの finish で行う）
+    { key: 'status', label: '状態', get: (t) => t.status, options: named(OPEN, STATUS_JA) },
+    { key: 'paused', label: '一時停止', get: (t) => (t.paused ? 'on' : 'off'), options: [['on', '一時停止する'], ['off', '一時停止しない']] },
+  ];
+  const count = el('strong', { role: 'status' });
+  const hint = el('span', { class: 'sub' });
+  const apply = el('button', { type: 'button', class: 'primary' }, '確定');
+  const cancel = el('button', { type: 'button' }, '選択を解除');
+  cancel.addEventListener('click', clearSelection);
+  apply.addEventListener('click', () => applyBulk(chosen(), selection.values));
+  for (const d of defs) {
+    d.keep = el('option', { value: '' });
+    d.select = el('select', { name: `bulk-${d.key}` }, d.keep, ...d.options.map(([v, text]) => el('option', { value: v }, text)));
+    d.select.addEventListener('change', () => { selection.values = { ...selection.values, [d.key]: d.select.value }; update(); });
+  }
+  const node = el('div', { class: 'bulk-bar', role: 'group', 'aria-label': '選んだタスクの一括変更', hidden: '' },
+    count, ...defs.map((d) => el('label', {}, el('span', { class: 'sub' }, d.label), d.select)), el('span', { class: 'bulk-actions' }, apply, cancel), hint);
+  function update() {
+    const list = chosen();
+    node.hidden = !list.length;
+    if (!list.length) return;
+    count.textContent = `${list.length} 件を選択中`;
+    for (const d of defs) {
+      const cur = commonValue(list, d.get);
+      const name = (d.options.find(([v]) => v === cur) || [])[1] || cur;
+      d.keep.textContent = `変更しない（${cur === null ? '混在' : name || 'なし'}）`;
+      d.select.value = selection.values[d.key] || '';
+      d.select.classList.toggle('changed', !!d.select.value);
+    }
+    const n = bulkItems(list.map((t) => ({ path: t.path, text: ctx.texts.get(t.path) })), selection.values, { who: WHO() }).length;
+    const picked = defs.some((d) => d.select.value);
+    apply.disabled = !n;
+    apply.textContent = n ? `確定（${n} 件を変更）` : '確定';
+    hint.textContent = !picked ? '変える項目だけを選んでください' : n < list.length ? `${list.length - n} 件は、すでに同じ値です` : '';
+  }
+  return { node, update };
+}
+const BULK_STAGE_JA = { propose: '提案だけ', implement: '実装まで', merge: 'マージまで' };
+
+// 一括変更を送る（まとめて 1 コミット）。「確認を省略」がオンなら、差分の画面を出さずに送る。
+// ほかで書き換えられていたら、最新の内容に当て直して、差分の画面を出す（選んだ項目だけを当てるので、その間のほかの変更は戻さない）
+function applyBulk(list, values) {
+  if (!ctx || !ctx.canWrite || busy || !list.length) return;
+  const picked = { ...values };
+  const build = (texts) => bulkItems(list.map((t) => ({ path: t.path, text: texts.get(t.path) })), picked, { who: WHO() });
+  let items;
+  try { items = build(ctx.texts); } catch (e) { setStatus(e.message, 'error'); return; }
+  if (!items.length) return;
+  const idOf = new Map(list.map((t) => [t.path, t.id]));
+  const message = commitMessage(ctx.login, '一括変更', items.map((it) => idOf.get(it.path)));
+  const claimed = list.filter((t) => t.claimedBy).length;
+  const rebuild = async () => { const again = build(await refreshFiles(list.map((t) => t.path))); return again.length ? again : null; };
+  const note = claimed ? `エージェントが担当中のタスクを ${claimed} 件含みます。担当（claimed_by）は変わりません` : undefined;
+  const title = `一括変更の確認: ${items.length} 件`;
+  if (!prefs.get('quickReorder')) { confirmAndSend(title, items, message, { note, rebuild, onSent: clearSelection }); return; }
+  busy = true;
+  $('board').querySelector('.board').classList.add('pending');
+  setStatus(`一括変更を送信中…（${items.length} 件）`);
+  sendChanges(items, message).then(() => { busy = false; clearSelection(); }, async (e) => {
+    $('board').querySelector('.board').classList.remove('pending');
+    try {
+      const again = e instanceof Conflict ? await rebuild() : null;
+      busy = false;
+      if (again) { setStatus('ほかの書き込みと重なったため、差分の確認に切り替えました'); confirmAndSend(title, again, message, { note: [REBUILT_NOTE, note].filter(Boolean).join(' '), rebuild, onSent: clearSelection }); return; }
+    } catch { busy = false; }
+    setStatus(`一括変更を送信できませんでした: ${writeError(e)}`, 'error');
+  });
+}
+
+// カンバンの外を押した・外の部品へフォーカスが移ったら、選択モードを終える。ダイアログ（差分の確認・編集）の中は外とみなさない。
+// 押した要素が処理の中で画面から外れることがあるので、capture で先に見る。スクロール（スマートフォン）では終わらないよう click で見る
+function setupSelectionExit() {
+  const outside = (n) => n instanceof Element && !n.closest('#board') && !n.closest('dialog');
+  for (const type of ['click', 'focusin']) document.addEventListener(type, (ev) => { if (selecting() && !busy && outside(ev.target)) clearSelection(); }, true);
+  document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && selecting() && !busy && !document.querySelector('dialog[open]')) clearSelection(); });
+}
+
 // 並べ替えの画面: 優先度ごとの列。ドラッグ＆ドロップ、またはカードのボタン・Alt + 矢印キー
 function renderBoard(open, { pending = false } = {}) {
   const board = $('board');
@@ -755,12 +861,16 @@ function renderBoard(open, { pending = false } = {}) {
     return;
   }
   const columns = priorityColumns(open);
+  for (const id of [...selection.ids]) if (!open.some((t) => t.id === id)) selection.ids.delete(id);   // 一覧から消えたもの（完了など）は外す
+  if (!selecting()) selection.values = {};
   let dragId = null;
   const indexAt = (list, y) => {
     const cards = [...list.querySelectorAll('.task-card')].filter((c) => c.dataset.id !== dragId);
     const i = cards.findIndex((c) => { const r = c.getBoundingClientRect(); return y < r.top + r.height / 2; });
     return i < 0 ? cards.length : i;
   };
+  const cards = new Map();   // id → { card, box }（選択の表示を直す）
+  const headers = [];
   const cols = PRIORITIES.map((p, pi) => {
     const list = el('div', { class: 'col-list', 'data-priority': p });
     columns[p].forEach((t, i) => {
@@ -774,8 +884,9 @@ function renderBoard(open, { pending = false } = {}) {
       const down = () => moveTask(columns, t.id, p, i + 1);
       const left = () => moveTask(columns, t.id, PRIORITIES[pi - 1], columns[PRIORITIES[pi - 1]].length);
       const right = () => moveTask(columns, t.id, PRIORITIES[pi + 1], 0);
-      const card = el('div', { class: `task-card st-${t.status} ph-${taskPhase(t, runningTaskIds((view && view.pcs) || []))}`, draggable: 'true', tabindex: '0', 'data-id': t.id, 'aria-label': `${t.title || t.id}（${PRIORITY_JA[p]}の ${i + 1} 番目）。Alt + 矢印キーで動かす` },
-        el('div', {}, phaseBadge(t), ' ', el('span', { class: 'sub' }, t.project)),
+      const box = el('input', { type: 'checkbox', class: 'card-check', 'aria-label': `${t.title || t.id} を選択` });
+      const card = el('div', { class: `task-card st-${t.status} ph-${taskPhase(t, runningTaskIds((view && view.pcs) || []))}`, draggable: 'true', tabindex: '0', 'data-id': t.id, 'aria-label': `${t.title || t.id}（${PRIORITY_JA[p]}の ${i + 1} 番目）。Alt + 矢印キーで動かす。Space キーで選択する` },
+        el('div', {}, box, phaseBadge(t), ' ', el('span', { class: 'sub' }, t.project)),
         el('div', { class: 'card-title' }, t.title || t.id),
         el('div', { class: 'card-foot' }, el('span', { class: 'sub' }, t.order != null ? `order ${t.order}` : 'order なし'),
           el('span', { class: 'card-btns' },
@@ -784,7 +895,10 @@ function renderBoard(open, { pending = false } = {}) {
             btn('✎', '編集', () => openEditor(t)))));
       card.addEventListener('dragstart', (ev) => { dragId = t.id; ev.dataTransfer.effectAllowed = 'move'; ev.dataTransfer.setData('text/plain', t.id); card.classList.add('dragging'); });
       card.addEventListener('dragend', () => { dragId = null; card.classList.remove('dragging'); board.querySelectorAll('.over').forEach((x) => x.classList.remove('over')); });
+      cards.set(t.id, { card, box });
+      card.addEventListener('click', (ev) => { if (!ev.target.closest('button, a')) toggleSelected([t.id]); });
       card.addEventListener('keydown', (ev) => {
+        if (ev.target === card && !ev.altKey && (ev.key === ' ' || ev.key === 'Enter')) { ev.preventDefault(); toggleSelected([t.id]); return; }
         if (!ev.altKey) return;
         const fn = { ArrowUp: i > 0 && up, ArrowDown: i < columns[p].length - 1 && down, ArrowLeft: pi > 0 && left, ArrowRight: pi < PRIORITIES.length - 1 && right }[ev.key];
         if (fn) { ev.preventDefault(); fn(); }
@@ -794,16 +908,34 @@ function renderBoard(open, { pending = false } = {}) {
     list.addEventListener('dragover', (ev) => { if (!dragId) return; ev.preventDefault(); ev.dataTransfer.dropEffect = 'move'; list.classList.add('over'); });
     list.addEventListener('dragleave', (ev) => { if (!list.contains(ev.relatedTarget)) list.classList.remove('over'); });
     list.addEventListener('drop', (ev) => { ev.preventDefault(); list.classList.remove('over'); if (dragId) moveTask(columns, dragId, p, indexAt(list, ev.clientY)); });
-    return el('div', { class: `col pr-${p}` }, el('h3', {}, `${PRIORITY_JA[p]}（${columns[p].length}）`), list);
+    // 選択モードの間だけ出す、列の全選択・全解除
+    const ids = columns[p].map((t) => t.id);
+    const all = el('button', { type: 'button', class: 'mini col-all' });
+    all.addEventListener('click', () => toggleSelected(ids, !ids.every((id) => selection.ids.has(id))));
+    if (ids.length) headers.push(() => { const full = ids.every((id) => selection.ids.has(id)); all.textContent = full ? '全解除' : '全選択'; all.setAttribute('aria-label', `${PRIORITY_JA[p]}の列を${all.textContent}`); });
+    return el('div', { class: `col pr-${p}` }, el('h3', {}, `${PRIORITY_JA[p]}（${columns[p].length}）`, ids.length ? all : null), list);
   });
   const quick = el('input', { type: 'checkbox', id: 'quickReorder' });
   quick.checked = !!prefs.get('quickReorder');
   quick.addEventListener('change', () => prefs.set('quickReorder', quick.checked));
+  const bar = bulkBar(open);
+  const grid = el('div', { class: 'board' + (pending ? ' pending' : '') }, ...cols);
+  syncSelection = () => {
+    // バーが出入りしてもカードの位置を画面の上で変えない（続けて押したときに、別のカードに当たらないように）
+    const top = grid.isConnected ? grid.getBoundingClientRect().top : null;
+    grid.classList.toggle('selecting', selecting());
+    for (const [id, { card, box }] of cards) { const on = selection.ids.has(id); card.classList.toggle('selected', on); box.checked = on; }
+    for (const f of headers) f();
+    bar.update();
+    bar.node.style.setProperty('--topbar-h', `${document.querySelector('.topbar').offsetHeight}px`);   // 上の帯に隠れない位置で止める
+    if (top !== null) window.scrollBy(0, grid.getBoundingClientRect().top - top);
+  };
+  syncSelection();
   board.replaceChildren(
     el('div', { class: 'board-tools' },
-      el('p', { class: 'note' }, '列の中・列の間でカードを動かすと、優先度（priority）と並びの順（order）を書き換えます。キーボードでは、カードを選んで Alt + 矢印キー。'),
+      el('p', { class: 'note' }, '列の中・列の間でカードを動かすと、優先度（priority）と並びの順（order）を書き換えます。キーボードでは、カードを選んで Alt + 矢印キー。カードをクリックすると選択モードになり、選んだタスクの優先度・段階・割り当てなどをまとめて変更できます（もう一度クリック・Esc・カンバンの外をクリックで解除）。'),
       el('span', {}, el('label', {}, quick, ' 確認を省略してすぐ送信（このブラウザに保存する）'))),
-    el('div', { class: 'board' + (pending ? ' pending' : '') }, ...cols));
+    bar.node, grid);
 }
 
 // このブラウザに保存する設定（開閉・確認を省くか・表示の色）。保存できない環境では、その場だけ
@@ -2254,7 +2386,7 @@ function setupAutoReload() {
     const hold = autoReloadHold({
       minutes: autoReloadMinutes(), loaded: !!ctx && !!t, loading, busy, hidden: document.hidden,
       dialogOpen: !!document.querySelector('dialog[open]'), menuOpen: $('tokenBox').open,
-      editing, dragging: !!document.querySelector('.dragging'),
+      editing, dragging: !!document.querySelector('.dragging'), selecting: selecting(),
       now: Date.now(), lastActivity, lastLoaded,
     });
     if (!hold) reloadAll(t, { auto: true });
@@ -2278,6 +2410,7 @@ function init() {
   });
   $('reload').addEventListener('click', () => { const t = loadToken(); if (t) reloadAll(t); else setStatus('トークンを入れてください'); });
   setupAutoReload();
+  setupSelectionExit();
   $('forget').addEventListener('click', () => { clearToken(); ctx = null; if ($('dialog').open) $('dialog').close(); $('main').hidden = true; $('newRequestBtn').hidden = true; setStatus('トークンを削除しました'); });
   $('newRequestBtn').addEventListener('click', openNewRequest);
   restoreFolds();

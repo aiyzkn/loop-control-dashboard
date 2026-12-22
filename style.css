@@ -210,6 +210,20 @@ button:disabled { opacity: 0.4; cursor: default; }
 .task-card.ph-blocked { border-left-color: var(--ph-blocked); }
 .task-card.ph-draft { border-left-color: var(--ph-draft); }
 .card-title { overflow-wrap: anywhere; }
+#board { overflow-anchor: none; }
+/* 選択モード: チェックボックスと列の全選択は、選択モードの間だけ出す */
+.card-check, .col-all { display: none; }
+.selecting .card-check { display: inline-block; margin: 0 6px 0 0; vertical-align: middle; }
+.selecting .col-all { display: inline-block; margin-left: 6px; }
+.selecting .task-card { cursor: pointer; }
+.task-card.selected { outline: 2px solid var(--link); outline-offset: -1px; }
+.bulk-bar { position: sticky; top: var(--topbar-h, 0); z-index: 5; display: flex; flex-wrap: wrap; align-items: end; gap: 8px 12px; margin: 8px 0; padding: 8px 12px; border: 1px solid var(--link); border-radius: 8px; background: var(--card); }
+.bulk-bar[hidden] { display: none; }
+.bulk-bar > strong { align-self: center; }
+.bulk-bar label { display: flex; flex-direction: column; font-size: 12px; min-width: 0; }
+.bulk-bar select { max-width: 100%; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); }
+.bulk-bar select.changed { border-color: var(--link); font-weight: 600; }
+.bulk-actions { display: inline-flex; gap: 8px; }
 .card-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px; align-items: center; }
 .card-btns { display: inline-flex; gap: 2px; }
 dialog { width: min(860px, calc(100vw - 32px)); max-height: calc(100vh - 32px); border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--fg); padding: 16px; }
@@ -257,6 +271,12 @@ pre.diff .del { color: var(--err); display: block; text-decoration: line-through
 pre.diff .gap { color: var(--muted); display: block; }
 @media (max-width: 800px) { .board { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 480px) { .board { grid-template-columns: 1fr; } }
+/* 狭い画面では、列が縦に長くなるので、一括変更のバーを画面の下に固定する */
+@media (max-width: 600px) {
+  .bulk-bar { position: fixed; top: auto; bottom: 0; left: 0; right: 0; margin: 0; border-radius: 8px 8px 0 0; }
+  .bulk-bar label { flex: 1 1 40%; }
+  #board:has(.selecting) { padding-bottom: 260px; }
+}
 dl.facts { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; margin: 0 0 8px; }
 dl.facts dt { color: var(--muted); }
 dl.facts dd { margin: 0; overflow-wrap: anywhere; }

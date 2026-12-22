@@ -265,6 +265,7 @@ export function autoReloadHold(s) {
   if (s.menuOpen) return 'menu';
   if (s.editing) return 'editing';
   if (s.dragging) return 'dragging';
+  if (s.selecting) return 'selecting';
   if (s.now - (s.lastActivity || 0) < AUTO_RELOAD_IDLE_MS) return 'active';
   if (s.now - (s.lastLoaded || 0) < s.minutes * 60 * 1000) return 'not-due';
   return '';

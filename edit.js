@@ -277,6 +277,37 @@ export function flagFront(current, { paused, pausedReason = '', keepSession, chr
   };
 }
 
+// 選んだタスクの一括変更（並べ替えの画面の選択モード）。values は、変える項目だけに値を入れる（空は「変更しない」）:
+// { priority, status, stage, assignee, paused: 'on' | 'off' }。返すのは applyTaskEdits の edits の front。
+// 一時停止は、すでに付いているものの理由を消さない・付いていないものにキーを足さない
+export const BULK_KEYS = ['priority', 'status', 'stage', 'assignee', 'paused'];
+export function bulkFront(values, current = {}) {
+  const front = {};
+  for (const k of ['priority', 'status', 'stage', 'assignee']) { const v = oneLine(values[k]); if (v) front[k] = v; }
+  if (front.priority && !PRIORITIES.includes(front.priority)) throw new Error(`優先度が使えません: ${front.priority}`);
+  if (front.status && !STATUSES.includes(front.status)) throw new Error(`状態が使えません: ${front.status}`);
+  if (front.stage && !STAGES.includes(front.stage)) throw new Error(`段階が使えません: ${front.stage}`);
+  if (values.paused === 'on') front.paused = flagValue(current.paused) ? current.paused : 'true';
+  if (values.paused === 'off') front.paused = current.paused === undefined ? null : flagValue(current.paused) ? '' : current.paused;
+  return front;
+}
+
+// 一括変更で書き換わるファイル。targets = [{ path, text }]。変わらないタスクは含めない。返すのは確認の画面の items（{ path, before, after }）
+export function bulkItems(targets, values, { who, now = isoLocal() } = {}) {
+  const items = [];
+  for (const { path, text } of targets) {
+    const r = applyTaskEdits(text, { front: bulkFront(values, parseFrontMatter(text)) }, { who, now });
+    if (r.changed) items.push({ path, before: text, after: r.text });
+  }
+  return items;
+}
+
+// 選んだタスクの、いまの値の要約（一括変更の選択肢の先頭に出す）。同じ値ならその値、違えば null（混在）
+export function commonValue(tasks, get) {
+  const set = new Set(tasks.map(get));
+  return set.size === 1 ? [...set][0] : null;
+}
+
 // ---- 依頼の登録（受付への追記・タスクファイルの作成） ----
 
 export const SOURCES = ['inbox', 'direct', 'file', 'idle'];
