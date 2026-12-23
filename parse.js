@@ -333,6 +333,7 @@ export function parseInbox(text) {
 export function pickFiles(treeEntries) {
   const tasks = [];
   const pcs = [];
+  const pcPrs = [];   // PC の見回りが集めた、開いている PR / MR
   const projects = [];
   const archived = [];
   const aged = [];   // archived/（アーカイブ。完了の割合の母数に入れない）
@@ -345,10 +346,11 @@ export function pickFiles(treeEntries) {
     else if (/^projects\/[^/]+\/archived\/[^/]+\.md$/.test(e.path)) aged.push(e.path);
     else if (/^projects\/[^/]+\/project\.md$/.test(e.path)) projects.push(e.path);
     else if (/^state\/pcs\/[^/]+\.json$/.test(e.path)) pcs.push(e.path);
+    else if (/^state\/prs\/[^/]+\.json$/.test(e.path)) pcPrs.push(e.path);
     else if (e.path === 'inbox.md') inbox = e.path;
     else if (e.path === 'roster.md') roster = e.path;
   }
-  return { tasks, pcs, inbox, projects, archived, aged, roster };
+  return { tasks, pcs, pcPrs, inbox, projects, archived, aged, roster };
 }
 
 // 「何分前」の表示。ISO 8601 が読めなければ空

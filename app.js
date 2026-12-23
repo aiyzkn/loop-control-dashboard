@@ -17,6 +17,8 @@ import {
   tasksPathOf, reopenTask, addendumOnly, copyRequest, linkSegments, withPrNotes, mergeReported, changesFromItems,
   PAUSE_PATH, pauseUntil, pauseFile, bulkItems, commonValue,
 } from './edit.js';
+import { addReposFromUrls, parsePcPrs, openPrRows, authorPrsUrl } from './prs.js';
+import { qrMatrix, qrPath } from './qr.js';
 import { OPEN_STATUSES, projectSummary, matrix, shade, squarify, dayWindow, ganttRows, createdSeries, ribbonLayout, cumulative,
   calendarDays, sumDays, gridCells, timeTicks, limitRows, usageWindows, nightSpans, SUN_PLACE } from './viz.js';
 import { TASK_STAGES, stageHint, taskStage, mergeQueue, MERGE_STEPS, mergeStep, currentItem, userWaits } from './flow.js';
@@ -28,6 +30,7 @@ const CONFIG = {
   api: 'https://api.github.com',
 };
 const KEY = 'loop-control-dashboard.token';
+const KEY2 = 'loop-control-dashboard.token2';   // 別アカウントのトークン（任意）。PR の読み取りとマージだけに使う
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 const $ = (id) => document.getElementById(id);
@@ -59,17 +62,17 @@ function closeX(dlg) {
   return b;
 }
 
-function loadToken() {
-  try { return sessionStorage.getItem(KEY) || localStorage.getItem(KEY) || ''; } catch { return ''; }
+function loadToken(key = KEY) {
+  try { return sessionStorage.getItem(key) || localStorage.getItem(key) || ''; } catch { return ''; }
 }
-function saveToken(token, remember) {
+function saveToken(token, remember, key = KEY) {
   try {
-    sessionStorage.setItem(KEY, token);
-    if (remember) localStorage.setItem(KEY, token); else localStorage.removeItem(KEY);
+    sessionStorage.setItem(key, token);
+    if (remember) localStorage.setItem(key, token); else localStorage.removeItem(key);
   } catch { /* 保存できない環境（プライベートウィンドウなど）では、その場だけ使う */ }
 }
-function clearToken() {
-  try { sessionStorage.removeItem(KEY); localStorage.removeItem(KEY); } catch { }
+function clearToken(key = KEY) {
+  try { sessionStorage.removeItem(key); localStorage.removeItem(key); } catch { }
 }
 
 async function gh(token, path, { raw = false, allow404 = false, method = 'GET', body } = {}) {
@@ -97,6 +100,40 @@ async function gh(token, path, { raw = false, allow404 = false, method = 'GET', 
   return { status: res.status, body: raw ? await res.text() : await res.json() };
 }
 
+// 別アカウントのトークンの持ち主を確かめる。使えなくても、ページの表示は止めない（{ error } を返す）
+async function loadAltAccount() {
+  const token = loadToken(KEY2);
+  if (!token) return null;
+  try { return { token, login: (await gh(token, '/user')).body.login }; }
+  catch (e) { return { error: e.status === 401 ? '無効か、期限が切れています（401）' : (e.message || String(e)) }; }
+}
+// PR の読み取り: まず主のトークンで読み、読めなければ別アカウントのトークンで読む。どちらでも読めなければ body は null
+async function ghAny(path) {
+  const res = await gh(ctx.token, path, { allow404: true });
+  return res.body || !ctx.alt || !ctx.alt.token ? res : gh(ctx.alt.token, path, { allow404: true });
+}
+// そのリポジトリの PR に使うアカウント { token, login, canPush }。書き込めるほう（主を先）を選び、どちらも書き込めなければ読めるほう。
+// canPush は、権限を読めなければ undefined
+function repoAccess(owner, repo) {
+  const key = `${owner}/${repo}`.toLowerCase();
+  if (!ctx.access.has(key)) {
+    const { token, login, alt } = ctx;
+    const job = (async () => {
+      let readable = null;
+      for (const a of [{ token, login }, alt && alt.token ? alt : null].filter(Boolean)) {
+        const info = (await gh(a.token, `/repos/${owner}/${encodeURIComponent(repo)}`, { allow404: true })).body;
+        const x = { token: a.token, login: a.login, canPush: info && info.permissions ? !!info.permissions.push : undefined };
+        if (x.canPush) return x;
+        if (info) readable ||= x;
+      }
+      return readable || { token, login, canPush: undefined };
+    })();
+    ctx.access.set(key, job);
+    job.catch(() => ctx.access.delete(key));   // 失敗は覚えない（次に読み直す）
+  }
+  return ctx.access.get(key);
+}
+
 // 並列の数を絞って読む（API の二次的な制限を避ける）
 async function mapLimit(items, limit, fn) {
   const out = new Array(items.length);
@@ -118,6 +155,7 @@ async function load(token) {
   setStatus('確認中…');
   // 1. 利用者と、組織への所属
   const me = (await gh(token, '/user')).body;
+  const altJob = loadAltAccount();
   const membership = (await gh(token, `/user/memberships/orgs/${CONFIG.org}`, { allow404: true })).body;
   let membersStatus = 0;
   if (!membership) membersStatus = (await gh(token, `/orgs/${CONFIG.org}/members/${encodeURIComponent(me.login)}`, { allow404: true })).status;
@@ -134,12 +172,13 @@ async function load(token) {
   const entries = tree.tree || [];
   const files = pickFiles(entries);
   const read = (p) => gh(token, `${REPO()}/contents/${p.split('/').map(encodeURIComponent).join('/')}?ref=${head.sha}`, { raw: true }).then((r) => r.body);
-  const [taskTexts, pcTexts, projectTexts, inboxText, rosterText] = await Promise.all([
+  const [taskTexts, pcTexts, projectTexts, inboxText, rosterText, pcPrTexts] = await Promise.all([
     mapLimit(files.tasks, 6, read),
     mapLimit(files.pcs, 6, read),
     mapLimit(files.projects, 6, read),
     files.inbox ? read(files.inbox) : Promise.resolve(''),
     files.roster ? read(files.roster) : Promise.resolve(''),
+    mapLimit(files.pcPrs, 6, read),
   ]);
   // エージェントの一時停止（state/pause.json。無ければ止めていない）
   const pauseText = entries.some((e) => e.type === 'blob' && e.path === PAUSE_PATH) ? await read(PAUSE_PATH) : '';
@@ -158,6 +197,7 @@ async function load(token) {
   prStateCache = new Map();   // マージ待ちのタスクの PR の状態も、読み込みのたびに読み直す
   ctx = {
     token, login: me.login, branch, head,
+    alt: await altJob, access: new Map(),
     canWrite: !!(repoInfo.permissions && repoInfo.permissions.push),
     blobs: new Map(entries.filter((e) => e.type === 'blob').map((e) => [e.path, e.sha])),
     texts: new Map(files.tasks.map((p, i) => [p, taskTexts[i]])),
@@ -168,6 +208,7 @@ async function load(token) {
   };
   view = {
     branch, tasks, pcs, inbox, projects, roster, pauseText,
+    pcPrs: pcPrTexts.map(parsePcPrs).filter(Boolean),
     archivedCount: files.archived.length,
     agedCount: (files.aged || []).length,
     paths: entries.filter((e) => e.type === 'blob').map((e) => e.path),
@@ -177,7 +218,16 @@ async function load(token) {
   newRequestForm = ctx.canWrite ? buildNewRequestForm(roster) : null;
   $('newRequestBtn').hidden = !ctx.canWrite;
   $('tokenBox').open = false;
+  showAltAccount();
   setStatus(`${me.login} として表示しています（${new Date().toLocaleString()} 時点${autoReloadMinutes() ? `。${autoReloadMinutes()} 分ごとに自動で再読み込みします（操作中は見送り）` : '。自動では再読み込みしません'}）${ctx.canWrite ? '。書き込みできます' : '。書き込みの権限が無いので、参照だけです'}`, 'ok');
+}
+
+// 「トークン」の中の、別アカウントのトークンの状態
+function showAltAccount() {
+  const a = ctx && ctx.alt;
+  const s = $('altStatus');
+  s.className = 'sub' + (a && a.error ? ' warn-text' : '');
+  s.textContent = !a ? '入れていません' : a.error ? `使えません: ${a.error}` : `${a.login} のトークンを使っています`;
 }
 
 let view = null;          // 表示に使った材料（書き込みの後は、ここを手元で直して描き直す）
@@ -366,7 +416,7 @@ const REBUILT_NOTE = '読み込んだ後に、ほかの書き込み（エージ�
 let prStateCache = new Map();   // PR の URL → 'open' | 'merged' | 'closed'、読んでいる間は Promise
 function fetchPrState(u) {
   const pr = parsePrUrl(u);
-  const job = gh(ctx.token, `/repos/${pr.owner}/${pr.repo}/pulls/${pr.number}`, { allow404: true })
+  const job = ghAny(`/repos/${pr.owner}/${pr.repo}/pulls/${pr.number}`)
     .then((res) => { const b = res.body; prStateCache.set(u, b ? (b.merged ? 'merged' : b.state === 'open' ? 'open' : 'closed') : 'open'); })
     .catch(() => { prStateCache.set(u, 'open'); });   // 読めなければマージ待ちのまま
   prStateCache.set(u, job);
@@ -705,7 +755,7 @@ function prSection(items, t, onHandBack) {
     const pr = parsePrUrl(it.x.url);
     if (!pr) { it.state = 'open'; continue; }   // GitLab の MR は状態を読まない（マージ待ちとして出す）
     it.state = 'unknown';
-    gh(ctx.token, `/repos/${pr.owner}/${pr.repo}/pulls/${pr.number}`, { allow404: true })
+    ghAny(`/repos/${pr.owner}/${pr.repo}/pulls/${pr.number}`)
       .then((res) => {
         const b = res.body;
         it.state = b ? (b.merged ? 'merged' : b.state === 'open' ? 'open' : 'closed') : 'open';
@@ -1993,21 +2043,23 @@ function treemap(rows) {
   return el('div', {}, legend, svg('svg', { viewBox: `0 0 ${W} ${H}`, class: 'treemap', role: 'img', 'aria-label': `案件ごとのタスクの数: ${rows.filter((r) => r.total).map((r) => `${r.project} ${r.total}`).join('、')}` }, ...g));
 }
 
-// ---- 未マージの PR（案件の「リポジトリ」の表にある GitHub のリポジトリの、開いている PR） ----
-// リポジトリごとに API を 1 回。節を開いたときだけ読み、読み込みのたびに読み直す。マージは「状態・マージ」の画面で
+// ---- 未マージの PR / MR ----
+// 案件の「リポジトリ」の表・進行中のタスクに書かれた PR・作成者での検索から GitHub のリポジトリを決め、リポジトリごとに API を 1 回読む。
+// GitLab の MR と、トークンで読めないリポジトリは、PC の見回りが集めた state/prs/<ID>.json で補う（まとめ方は prs.js）。
+// 節を開いたときだけ読み、読み込みのたびに読み直す。マージは「状態・マージ」の画面で
 
-let openPrsCache = null;     // { repos: [{ full, projects, prs: [...] | null（読めない） }] }
+let openPrsCache = null;     // { lists: [{ full, projects, prs: [...] | null（読めない）, status, canPush, login }], searchFailed: [login…] }
 let openPrsLoading = null;
+
+const taskPrUrls = (t, projects) => findPullRequests(t.refsText, (projects.get(t.project) || {}).repos || []).map((x) => x.url);
 
 function renderOpenPrs({ tasks, projects }) {
   const box = $('openPrs');
-  const repos = githubRepos([...projects.values()]);
-  if (!repos.length) { box.replaceChildren(el('p', { class: 'note' }, '案件の「リポジトリ」の表に、GitHub のリポジトリがありません')); return; }
   const details = document.querySelector('details[data-fold=prs]');
   const start = () => {
     if (openPrsCache) { drawOpenPrs(box, tasks, projects); return; }
-    box.replaceChildren(el('p', { class: 'note' }, `${repos.length} のリポジトリを読み込み中…`));
-    openPrsLoading ||= fetchOpenPrs(repos).then((r) => { openPrsCache = r; }).finally(() => { openPrsLoading = null; });
+    box.replaceChildren(el('p', { class: 'note' }, '読み込み中…'));
+    openPrsLoading ||= fetchOpenPrs(tasks, projects).then((r) => { openPrsCache = r; }).finally(() => { openPrsLoading = null; });
     openPrsLoading.then(() => { if (box.isConnected) drawOpenPrs(box, tasks, projects); }, (e) => box.replaceChildren(el('p', { class: 'status error' }, `読み込めませんでした（${e.message || e}）`)));
   };
   if (details && details.open) start();
@@ -2017,49 +2069,72 @@ function renderOpenPrs({ tasks, projects }) {
   }
 }
 
-async function fetchOpenPrs(repos) {
-  const out = await mapLimit(repos, 4, async (r) => {
-    const res = await gh(ctx.token, `/repos/${r.owner}/${encodeURIComponent(r.repo)}/pulls?state=open&per_page=50&sort=updated&direction=desc`, { allow404: true });
-    // 開いている PR があるリポジトリだけ、アカウントの書き込みの権限も読む（無ければ、ここからはマージできない）
-    let canPush;
-    if (res.body && res.body.length) {
-      const info = await gh(ctx.token, `/repos/${r.owner}/${encodeURIComponent(r.repo)}`, { allow404: true });
-      if (info.body && info.body.permissions) canPush = !!info.body.permissions.push;
-    }
-    return { ...r, prs: res.body ? res.body : null, status: res.status, canPush };
+async function fetchOpenPrs(tasks, projects) {
+  const accounts = [{ token: ctx.token, login: ctx.login }, ...(ctx.alt && ctx.alt.token ? [ctx.alt] : [])];
+  const searchFailed = [];
+  // 作成者での検索: 表に無いリポジトリの PR も見つける
+  const found = (await Promise.all(accounts.map(async (a) => {
+    try {
+      const q = encodeURIComponent(`is:pr is:open archived:false author:${a.login}`);
+      return ((await gh(a.token, `/search/issues?q=${q}&per_page=100`)).body.items || []).map((x) => x.html_url);
+    } catch { searchFailed.push(a.login); return []; }
+  }))).flat();
+  const repos = addReposFromUrls(githubRepos([...projects.values()]), [...found, ...tasks.flatMap((t) => taskPrUrls(t, projects))]);
+  const lists = await mapLimit(repos, 4, async (r) => {
+    // 1 つのリポジトリで失敗しても、ほかは出す
+    try {
+      const res = await ghAny(`/repos/${r.owner}/${encodeURIComponent(r.repo)}/pulls?state=open&per_page=100&sort=updated&direction=desc`);
+      // 開いている PR があるリポジトリだけ、アカウントの書き込みの権限も読む（無ければ、ここからはマージできない）
+      const acc = res.body && res.body.length ? await repoAccess(r.owner, r.repo) : {};
+      return { ...r, prs: res.body, status: res.status, canPush: acc.canPush, login: acc.login };
+    } catch (e) { return { ...r, prs: null, status: e.status || '通信の失敗' }; }
   });
-  return { repos: out };
+  return { lists, searchFailed };
+}
+
+function gitlabRepos(projects) {
+  const map = new Map();
+  for (const p of projects.values()) for (const r of p.repos || []) {
+    if (String(r.host).toLowerCase() !== 'gitlab.com' || !r.repo) continue;
+    if (!map.has(r.repo)) map.set(r.repo, { full: r.repo, projects: [] });
+    if (!map.get(r.repo).projects.includes(p.id)) map.get(r.repo).projects.push(p.id);
+  }
+  return [...map.values()];
 }
 
 function drawOpenPrs(box, tasks, projects) {
-  const prsOf = (t) => findPullRequests(t.refsText, (projects.get(t.project) || {}).repos || []).map((x) => x.url);
-  const rows = [];
-  for (const r of openPrsCache.repos) for (const p of r.prs || []) rows.push({ r, p });
-  rows.sort((a, b) => String(b.p.updated_at).localeCompare(String(a.p.updated_at)));
-  const unreadable = openPrsCache.repos.filter((r) => !r.prs);
-  const noPush = openPrsCache.repos.filter((r) => r.canPush === false && r.prs && r.prs.length).map((r) => r.full);
-  const head = el('p', { class: 'sub' }, `${openPrsCache.repos.length - unreadable.length} のリポジトリに、開いている PR が ${rows.length} 件（再読み込みはヘッダーの「再読み込み」）`);
-  const pushNote = noPush.length ? el('p', { class: 'sub warn-text' }, `${ctx.login} が書き込めないリポジトリ（ここからはマージできない。トークンではなくアカウントの権限）: ${noPush.join('、')}。「開く」「URL」から、書き込めるアカウントで GitHub を開いてください`) : null;
+  const prsOf = (t) => taskPrUrls(t, projects);
+  const { rows, unread } = openPrRows({
+    lists: openPrsCache.lists, pcs: (view && view.pcPrs) || [], gitlabRepos: gitlabRepos(projects),
+    taskUrls: tasks.filter((t) => t.status === 'review').flatMap(prsOf).filter((u) => !['merged', 'closed'].includes(prStateOf(u))),
+  });
+  const blocked = rows.filter((r) => r.canPush === false);
+  const all = authorPrsUrl(ctx.login);
+  const head = el('p', { class: 'sub' }, `開いている PR / MR が ${rows.length} 件（再読み込みはヘッダーの「再読み込み」）。別の端末・アカウントでまとめて開く: `, link(all, `${ctx.login} の PR の一覧`), ' ', qrButton(all, `${ctx.login} の開いている PR の一覧`, true));
+  const pushNote = blocked.length ? el('p', { class: 'sub warn-text' }, `書き込めないリポジトリの PR が ${blocked.length} 件あります（アカウントの権限）。「トークン」の「別アカウントのトークン」に、書き込めるアカウントのトークンを足すと、ここからマージできます。足さないときは「QR」をスマートフォンで読み取って GitHub で開いてください`) : null;
   const table = rows.length ? el('div', { class: 'scroll' }, el('table', { class: 'open-prs' },
-    el('thead', {}, el('tr', {}, ...['リポジトリ', 'PR', '作成', 'ブランチ', '更新', 'タスク', '操作'].map((h) => el('th', {}, h)))),
-    el('tbody', {}, ...rows.map(({ r, p }) => {
-      const url = `https://github.com/${r.owner}/${r.repo}/pull/${Number(p.number)}`;
-      const t = taskForPr(tasks, url, prsOf);
-      const x = { url, label: `${r.repo}#${Number(p.number)}` };
-      const btn = el('button', { type: 'button', class: 'mini', 'aria-label': `${x.label} の状態を見る` }, '状態・マージ');
-      btn.addEventListener('click', () => openMerge(t, x));
+    el('thead', {}, el('tr', {}, ...['リポジトリ', 'PR / MR', '作成', 'ブランチ', '更新', 'タスク', '操作'].map((h) => el('th', {}, h)))),
+    el('tbody', {}, ...rows.map((r) => {
+      const t = taskForPr(tasks, r.url, prsOf);
+      const x = { url: r.url, label: r.label };
+      const github = r.host === 'github.com';
+      const btn = github ? el('button', { type: 'button', class: 'mini', 'aria-label': `${x.label} の状態を見る` }, '状態・マージ') : null;
+      if (btn) btn.addEventListener('click', () => openMerge(t, x));
+      const from = r.source === 'pc' ? `${r.agentId || 'PC'} の記録（${ageText(r.checkedAt) || '時刻不明'}）` : r.source === 'task' ? 'タスクの記載（状態は未確認）' : '';
       return el('tr', {},
-        el('td', {}, link(`https://github.com/${r.owner}/${r.repo}`, r.full), el('div', { class: 'sub' }, r.projects.join('・'))),
-        el('td', {}, link(url, `#${Number(p.number)} ${p.title || ''}`), p.draft ? el('span', { class: 'badge st-draft' }, '下書き') : null),
-        el('td', {}, p.user && p.user.login ? link(`https://github.com/${encodeURIComponent(p.user.login)}`, p.user.login) : ''),
-        el('td', { class: 'sub' }, `${p.base ? p.base.ref : '?'} ← ${p.head ? p.head.ref : '?'}`),
-        el('td', {}, ageText(p.updated_at)),
+        el('td', {}, link(`https://${r.host}/${r.full}`, r.full), el('div', { class: 'sub' }, r.projects.length ? r.projects.join('・') : '案件の表に無い')),
+        el('td', {}, link(r.url, `${github ? '#' : '!'}${r.number} ${r.title}`), r.draft ? el('span', { class: 'badge st-draft' }, '下書き') : null, from ? el('div', { class: 'sub' }, from) : null),
+        el('td', {}, r.author ? link(/^[A-Za-z0-9._-]+$/.test(r.author) ? `https://${r.host}/${r.author}` : '', r.author) : ''),
+        el('td', { class: 'sub' }, r.base || r.head ? `${r.base || '?'} ← ${r.head || '?'}` : ''),
+        el('td', {}, ageText(r.updatedAt)),
         el('td', {}, t ? link(blobUrl(view.branch, t.path), t.id) : el('span', { class: 'sub' }, '—')),
         el('td', {}, el('span', { class: 'pr-actions' }, btn, prPageButtons(x, true)),
-          r.canPush === false ? el('div', { class: 'sub warn-text', title: `${ctx.login} はこのリポジトリに書き込めないので、ここからはマージできません（アカウントの権限）。「開く」「URL」から、書き込めるアカウントで GitHub で開いてください` }, `${ctx.login} は書き込めない`) : null));
-    })))) : el('p', { class: 'note' }, '開いている PR はありません');
-  const note = unreadable.length ? el('p', { class: 'sub' }, `読めないリポジトリ（トークンの対象に入っていない・権限が無い）: ${unreadable.map((r) => `${r.full}（${r.status}）`).join('、')}`) : null;
-  box.replaceChildren(...[head, pushNote, table, note].filter(Boolean));
+          r.canPush === false ? el('div', { class: 'sub warn-text' }, `${r.login} は書き込めない`) : null,
+          r.canPush && r.login !== ctx.login ? el('div', { class: 'sub' }, `${r.login} でマージ`) : null));
+    })))) : el('p', { class: 'note' }, '開いている PR / MR はありません');
+  const note = unread.length ? el('p', { class: 'sub warn-text' }, `読めないリポジトリ（ここに PR / MR があっても出ません）: ${unread.map((r) => `${r.full}${r.status ? `（${r.status}）` : ''}`).join('、')}。GitLab と、トークンの対象外のリポジトリは、PC の見回りの記録（state/prs/）が届くと出ます`) : null;
+  const searchNote = openPrsCache.searchFailed.length ? el('p', { class: 'sub warn-text' }, `作成者での検索に失敗しました（${openPrsCache.searchFailed.join('、')}）。案件の表・タスクに無いリポジトリの PR は、出ていないことがあります`) : null;
+  box.replaceChildren(...[head, pushNote, table, note, searchNote].filter(Boolean));
 }
 
 function editButton(t) {
@@ -2097,19 +2172,18 @@ const flowVerdicts = new Map();       // PR の URL → readPullVerdict の結�
 async function readPullVerdict(x) {
   const pr = parsePrUrl(x.url);
   const api = `/repos/${pr.owner}/${pr.repo}`;
-  const [pull, repoInfo] = await Promise.all([gh(ctx.token, `${api}/pulls/${pr.number}`), gh(ctx.token, api, { allow404: true })]);
-  const info = pull.body;
-  const canPush = repoInfo.body && repoInfo.body.permissions ? !!repoInfo.body.permissions.push : undefined;
+  const { token, login, canPush } = await repoAccess(pr.owner, pr.repo);
+  const info = (await gh(token, `${api}/pulls/${pr.number}`)).body;
   let checks = null;
   if (!info.merged && info.head && info.head.sha) {
     const sha = info.head.sha;
     const [runs, status] = await Promise.all([
-      gh(ctx.token, `${api}/commits/${sha}/check-runs?per_page=100`, { allow404: true }).then((r) => (r.body ? r.body.check_runs : null)),
-      gh(ctx.token, `${api}/commits/${sha}/status`, { allow404: true }).then((r) => r.body),
+      gh(token, `${api}/commits/${sha}/check-runs?per_page=100`, { allow404: true }).then((r) => (r.body ? r.body.check_runs : null)),
+      gh(token, `${api}/commits/${sha}/status`, { allow404: true }).then((r) => r.body),
     ]);
     checks = runs || status ? summarizeChecks(runs, status) : null;
   }
-  return { info, checks, canPush, verdict: mergeVerdict(info, checks, { canPush, login: ctx.login, repo: `${pr.owner}/${pr.repo}` }) };
+  return { info, checks, canPush, verdict: mergeVerdict(info, checks, { canPush, login, repo: `${pr.owner}/${pr.repo}` }) };
 }
 
 // マージの流れ: マージ待ち（review）のタスクの PR を、案件を横断して優先度の順に並べ、1 件ずつ レビュー → 承認 → マージ → 次へ と進める。
@@ -2243,7 +2317,24 @@ function prPageButtons(x, compact = false) {
     copy.textContent = 'コピーしました';
     setTimeout(() => { copy.textContent = label; }, 1500);
   });
-  return el('span', { class: 'pr-page' }, open, copy);
+  return el('span', { class: 'pr-page' }, open, copy, qrButton(x.url, x.label, compact));
+}
+
+// スマートフォンなど別の端末で開くための QR コード。ほかのダイアログ（マージの画面）の上にも出せるよう、専用の dialog に出す
+function qrButton(url, label, compact = false) {
+  const b = el('button', { type: 'button', class: compact ? 'mini' : '', title: `${label} の QR コードを表示（スマートフォンで開くため）`, 'aria-label': `${label} の QR コードを表示` }, compact ? 'QR' : 'QR コード');
+  b.addEventListener('click', () => {
+    const dlg = $('qrDialog');
+    let code;
+    try {
+      const { d, size } = qrPath(qrMatrix(url));
+      code = svg('svg', { viewBox: `0 0 ${size} ${size}`, class: 'qr', role: 'img', 'aria-label': `${label} の QR コード` }, svg('rect', { width: size, height: size, class: 'qr-bg' }), svg('path', { d, class: 'qr-fg' }));
+    } catch (e) { code = el('p', { class: 'status error' }, e.message); }
+    dlg.replaceChildren(el('div', { class: 'dlg-head' }, el('h2', {}, label), closeX(dlg)), code,
+      el('p', { class: 'sub' }, link(url, url)));
+    if (!dlg.open) dlg.showModal();
+  });
+  return b;
 }
 
 // PR の状態・検査を読み、確認のあとマージする。マージしたら、タスクのログに 1 行（1 コミット）
@@ -2260,19 +2351,17 @@ async function openMerge(t, x) {
   const api = `/repos/${pr.owner}/${pr.repo}`;
   let info;
   let checks = null;
-  let canPush;   // アカウント（トークンの持ち主）に、このリポジトリへの書き込みの権限があるか（読めなければ undefined）
+  let canPush;   // 使うアカウントに、このリポジトリへの書き込みの権限があるか（読めなければ undefined）
+  let token = ctx.token;
+  let login = ctx.login;
   try {
-    const [pull, repoInfo] = await Promise.all([
-      gh(ctx.token, `${api}/pulls/${pr.number}`),
-      gh(ctx.token, api, { allow404: true }),
-    ]);
-    info = pull.body;
-    if (repoInfo.body && repoInfo.body.permissions) canPush = !!repoInfo.body.permissions.push;
+    ({ token, login, canPush } = await repoAccess(pr.owner, pr.repo));
+    info = (await gh(token, `${api}/pulls/${pr.number}`)).body;
     if (!info.merged && info.head && info.head.sha) {
       const sha = info.head.sha;
       const [runs, status] = await Promise.all([
-        gh(ctx.token, `${api}/commits/${sha}/check-runs?per_page=100`, { allow404: true }).then((r) => (r.body ? r.body.check_runs : null)),
-        gh(ctx.token, `${api}/commits/${sha}/status`, { allow404: true }).then((r) => r.body),
+        gh(token, `${api}/commits/${sha}/check-runs?per_page=100`, { allow404: true }).then((r) => (r.body ? r.body.check_runs : null)),
+        gh(token, `${api}/commits/${sha}/status`, { allow404: true }).then((r) => r.body),
       ]);
       checks = runs || status ? summarizeChecks(runs, status) : null;
     }
@@ -2284,10 +2373,11 @@ async function openMerge(t, x) {
     dlg.replaceChildren(el('div', { class: 'dlg-head' }, el('h2', {}, `PR: ${x.label}`), closeX(dlg)), msg, el('div', { class: 'dlg-actions' }, cancel, prPageButtons(x)));
     return;
   }
-  const v = mergeVerdict(info, checks, { canPush, login: ctx.login, repo: `${pr.owner}/${pr.repo}` });
+  const v = mergeVerdict(info, checks, { canPush, login, repo: `${pr.owner}/${pr.repo}` });
   const CHECK_JA = { success: '成功', failure: '失敗あり', pending: '終わっていない', none: '検査なし（または読めない）' };
   const facts = el('dl', { class: 'facts' },
     el('dt', {}, '件名'), el('dd', {}, link(x.url, info.title || x.label)),
+    el('dt', {}, 'アカウント'), el('dd', {}, `${login}${canPush === false ? '（このリポジトリに書き込めない）' : ''}`),
     el('dt', {}, '状態'), el('dd', {}, info.merged ? `マージ済み（${info.merged_at || ''}）` : info.state === 'open' ? (info.draft ? '開いている（下書き）' : '開いている') : '閉じている'),
     el('dt', {}, 'ブランチ'), el('dd', {}, `${info.base ? info.base.ref : '?'} ← ${info.head ? info.head.ref : '?'}`),
     el('dt', {}, 'マージできるか'), el('dd', {}, `${info.mergeable === true ? 'できる' : info.mergeable === false ? 'できない' : '計算中'}（${info.mergeable_state || '?'}）`),
@@ -2305,7 +2395,7 @@ async function openMerge(t, x) {
     let merged;
     try {
       // head の sha を付ける: 見た後に push が入っていたら、GitHub が断る（409）
-      merged = (await gh(ctx.token, `${api}/pulls/${pr.number}/merge`, { method: 'PUT', body: { sha: info.head.sha, merge_method: method.value } })).body;
+      merged = (await gh(token, `${api}/pulls/${pr.number}/merge`, { method: 'PUT', body: { sha: info.head.sha, merge_method: method.value } })).body;
     } catch (e) {
       busy = false; cancel.disabled = false;
       msg.className = 'status error';
@@ -2313,8 +2403,8 @@ async function openMerge(t, x) {
         : e.status === 405 ? `マージできませんでした（405${e.detail ? `: ${e.detail}` : ''}）`
           : e.status === 403 || e.status === 404
             ? (canPush === false
-              ? `マージできません（${e.status}）。${ctx.login} は ${pr.owner}/${pr.repo} に書き込めません（アカウントの権限。トークンでは足せません）。「GitHub で開く」から、書き込めるアカウントでマージしてください`
-              : `マージできません（${e.status}）。${ctx.login} のアカウントには書き込みの権限がありますが、トークンで断られました。トークンの対象リポジトリに ${pr.owner}/${pr.repo} を入れ、Contents: Read and write を付けてください（組織の承認待ちのトークンも断られます）`)
+              ? `マージできません（${e.status}）。${login} は ${pr.owner}/${pr.repo} に書き込めません（アカウントの権限。トークンでは足せません）。「GitHub で開く」から、書き込めるアカウントでマージしてください`
+              : `マージできません（${e.status}）。${login} のアカウントには書き込みの権限がありますが、トークンで断られました。トークンの対象リポジトリに ${pr.owner}/${pr.repo} を入れ、Contents: Read and write を付けてください（組織の承認待ちのトークンも断られます）`)
             : (e.message || String(e));
       return;
     }
@@ -2324,7 +2414,7 @@ async function openMerge(t, x) {
     else if (ctx.canWrite) {
       const before = ctx.texts.get(t.path);
       // 利用者の番（マージ待ち・判断待ち）なら、作業中（doing）に戻す。残りの PR の確かめと完了はエージェントが行う
-      const after = applyTaskEdits(before, { log: `PR ${x.url} をマージ（${method.value}、${String(merged.sha || '').slice(0, 7)}）`, handBack: true }, { who: WHO() }).text;
+      const after = applyTaskEdits(before, { log: `PR ${x.url} をマージ（${method.value}、${String(merged.sha || '').slice(0, 7)}${login === ctx.login ? '' : `、${login} のアカウント`}）`, handBack: true }, { who: WHO() }).text;
       try { await commitChanges([{ path: t.path, content: after }], commitMessage(ctx.login, 'PR のマージを記録', [t.id])); logNote = 'タスクのログに記録しました'; }
       catch (e) { logNote = `タスクのログには書けませんでした（${e.message}）。手で記録してください`; }
     } else logNote = '書き込みの権限が無いので、タスクのログには書いていません';
@@ -2421,10 +2511,20 @@ function init() {
     $('token').value = '';
     reloadAll(token);
   });
+  $('altForm').addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const token = $('altToken').value.trim();
+    if (!token) return;
+    saveToken(token, $('altRemember').checked, KEY2);
+    $('altToken').value = '';
+    const t = loadToken();
+    if (t) reloadAll(t); else $('altStatus').textContent = '保存しました。上のトークンを入れると使えます';
+  });
+  $('altForget').addEventListener('click', () => { clearToken(KEY2); if (ctx) { ctx.alt = null; ctx.access.clear(); } showAltAccount(); });
   $('reload').addEventListener('click', () => { const t = loadToken(); if (t) reloadAll(t); else setStatus('トークンを入れてください'); });
   setupAutoReload();
   setupSelectionExit();
-  $('forget').addEventListener('click', () => { clearToken(); ctx = null; if ($('dialog').open) $('dialog').close(); $('main').hidden = true; $('newRequestBtn').hidden = true; setStatus('トークンを削除しました'); });
+  $('forget').addEventListener('click', () => { clearToken(); clearToken(KEY2); ctx = null; showAltAccount(); if ($('dialog').open) $('dialog').close(); $('main').hidden = true; $('newRequestBtn').hidden = true; setStatus('トークンを削除しました'); });
   $('newRequestBtn').addEventListener('click', openNewRequest);
   restoreFolds();
   const t = loadToken();

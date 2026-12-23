@@ -31,6 +31,19 @@
               <button type="button" id="forget">トークンを削除</button>
             </form>
             <details class="howto">
+              <summary>別アカウントのトークン（任意）</summary>
+              <p class="note">上のトークンのアカウントが書き込めないリポジトリの PR を、この画面から別のアカウントでマージするためのトークンです。PR の読み取りとマージだけに使い、指令リポジトリには使いません。</p>
+              <form id="altForm" autocomplete="off">
+                <label for="altToken">別アカウントの fine-grained の個人用トークン</label>
+                <input id="altToken" type="password" placeholder="github_pat_…" spellcheck="false">
+                <label class="check"><input id="altRemember" type="checkbox"> このブラウザに保存する（共有の PC では使わない）</label>
+                <button type="submit">使う</button>
+                <button type="button" id="altForget">このトークンを削除</button>
+                <p id="altStatus" class="sub" role="status">入れていません</p>
+              </form>
+              <p class="note">作り方: そのアカウントで GitHub にサインインし、Resource owner にそのアカウント（例: <code>yzkn</code>）、Repository access にマージしたいリポジトリ、権限に <strong>Contents: Read and write</strong>・<strong>Pull requests: Read and write</strong>・<strong>Commit statuses: Read-only</strong> を選びます。上の「トークンを削除」を押すと、このトークンも消えます。</p>
+            </details>
+            <details class="howto">
               <summary>トークンの作り方</summary>
               <p class="note">表示・書き換え・並べ替え・PR のマージのすべてに使える 1 本を作ります。</p>
               <ol>
@@ -65,7 +78,7 @@
     <section class="panel"><div id="overall" class="overview"></div><div id="summary" class="cards"></div></section>
     <details class="fold" data-fold="flow" open><summary><h2>マージの流れ</h2></summary><div id="mergeFlow"><p class="note">読み込み中…</p></div></details>
     <details class="fold" data-fold="tasks" open><summary><h2>タスク（進行中・待ち）</h2></summary><div id="tasks" class="scroll"></div></details>
-    <details class="fold" data-fold="prs" open><summary><h2>未マージの PR</h2></summary><div id="openPrs"></div></details>
+    <details class="fold" data-fold="prs" open><summary><h2>未マージの PR / MR</h2></summary><div id="openPrs"></div></details>
     <section><h2>並べ替え（優先度と順）</h2><div id="board"></div></section>
     <details class="fold" data-fold="pcs" open><summary><h2>PC の状況</h2></summary><div id="pcs" class="scroll"></div></details>
     <details class="fold" data-fold="charts"><summary><h2>グラフ</h2></summary><div id="charts" class="charts"></div></details>
@@ -76,5 +89,6 @@
     <p class="docs sub">指令リポジトリの決まり: <span id="docs"></span></p>
   </main>
   <dialog id="dialog" aria-modal="true"></dialog>
+  <dialog id="qrDialog" aria-modal="true"></dialog>
 </body>
 </html>
