@@ -140,8 +140,8 @@ export const PHASE_TURN = {
   blocked: 'other', draft: 'other', done: 'other', dropped: 'other', archived: 'other',
 };
 
-// PR のマージを記録したログ（ダッシュボードのマージ「PR … をマージ」・「Claude に戻す」・kick.ps1 の検知）
-export const MERGE_LOG = /をマージ|マージ済みを確認|でマージを確認/;
+// PR のマージを記録したログ（ダッシュボードのマージ「PR … をマージ」・「Claude に戻す」・「マージしました」の報告・PC の見回りとクラウドの検知）
+export const MERGE_LOG = /をマージ|マージ済みを確認|でマージを確認|マージ済みの報告/;
 
 // タスクの PR の状態（'open' | 'merged' | 'closed' | 'unknown'）がすべて分かっていて、すべてマージ済み・閉じているか
 export function prsFinished(states) {
@@ -168,6 +168,8 @@ export function taskPhase(t, running = new Set()) {
   const s = t.status;
   if (s === 'doing') {
     if (running.has(t.id)) return 'running';
+    // PC の見回り（kick-poll.ps1）がマージを検知して doing に戻した。書き手は担当のエージェントの ID だが、まだ誰も続けていない
+    if (/^マージ済みを確認（見回り。/.test(t.lastLogText || '')) return 'merged';
     // 最後にログを書いたのが担当のエージェントでない（ダッシュボードで回答した・PR をマージしたなど）= 利用者が済ませ、エージェントが読むのを待っている
     if (t.claimedBy && t.lastLogBy && t.lastLogBy !== t.claimedBy) return MERGE_LOG.test(t.lastLogText || '') ? 'merged' : 'confirm';
     return 'doing';
