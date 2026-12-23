@@ -440,7 +440,7 @@ export function mergeVerdict(pr, checks, access = {}) {
   if (pr.mergeable_state === 'behind') reasons.push('基準ブランチより遅れています（保護の設定で、最新化が要ります）');
   if (checks && checks.state === 'failure') reasons.push(`検査が失敗しています: ${checks.failed.join('、')}`);
   if (checks && checks.state === 'pending') reasons.push('検査が終わっていません');
-  if (access.canPush === false) reasons.push(`${access.login || 'このアカウント'} は ${access.repo || 'このリポジトリ'} に書き込めません（アカウントの権限。トークンでは足せません）。「GitHub で開く」から、書き込めるアカウントでマージしてください`);
+  if (access.canPush === false) reasons.push(`${access.login || 'このアカウント'} は ${access.repo || 'このリポジトリ'} に書き込めません（アカウントの権限。トークンでは足せません）。「トークン」に書き込めるアカウントのトークンを足すか、「QR コード」「GitHub で開く」から、そのアカウントでマージしてください`);
   return { ok: reasons.length === 0, reasons, ...(access.canPush === false ? { noAccess: true } : {}) };
 }
 
