@@ -14,7 +14,7 @@ import {
   PRIORITIES, STATUSES, STAGES, staleChanges, kickRequestPath, kickRequest, applyTaskEdits, rebaseTaskEdits, flagFront, planReorder, priorityColumns, lineDiff, commitMessage, isoLocal,
   MERGE_METHODS, parsePrUrl, summarizeChecks, mergeVerdict, githubRepos, taskForPr,
   normalizeSlug, newTaskId, inboxEntry, appendToInbox, renderTask,
-  tasksPathOf, reopenTask, addendumOnly, copyRequest, linkSegments, withPrNotes, changesFromItems,
+  tasksPathOf, reopenTask, addendumOnly, copyRequest, linkSegments, withPrNotes, mergeReported, changesFromItems,
   PAUSE_PATH, pauseUntil, pauseFile, bulkItems, commonValue,
 } from './edit.js';
 import { OPEN_STATUSES, projectSummary, matrix, shade, squarify, dayWindow, ganttRows, createdSeries, ribbonLayout, cumulative,
@@ -540,6 +540,8 @@ function openEditor(t) {
   // 質問への回答とは別の、その場で思いついた指示。「利用者への質問と回答」の末尾に「- 指示（日付、書き手）: …」で足す
   const instruction = el('textarea', { name: 'instruction', rows: '3', placeholder: '（任意）質問への回答とは別に、エージェントへの指示・追加の依頼。複数行で書けます', spellcheck: 'false' });
   const row = (label, input, sub) => el('label', { class: 'field' }, el('span', {}, label), input, sub ? el('span', { class: 'sub' }, sub) : null);
+  // 「マージしました」の報告（一言・指示の欄）があれば、マージ待ちから作業中（doing）に戻す。GitLab の MR など、状態を読めないものは報告を信じる
+  const reportsMerged = () => t.status === 'review' && mergeReported(prItems.map((p) => ({ state: p.state, readable: !!parsePrUrl(p.x.url) && !p.unread, text: p.input.value })), instruction.value);
   // このタスクを実行（即時実行の依頼）。宛先は担当のエージェント、無ければ PC の状況のあるエージェントから選ぶ
   const agentIds = [...new Set([t.claimedBy, ...((view && view.pcs) || []).map((p) => p.agentId)].filter((x) => x && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(x)))];
   let kickRow = null;
@@ -562,11 +564,14 @@ function openEditor(t) {
       if (autoKickTouched) return;
       const toDoing = f.status.value === 'doing' && t.status !== 'doing';
       const opens = answers.filter((a) => !a.q.answer);
+      const reported = f.status.value === t.status && reportsMerged();
       const allAnswered = f.status.value === t.status && ['waiting', 'review'].includes(t.status) && opens.length > 0 && opens.every((a) => a.input.value.trim());
-      autoKick.checked = toDoing || allAnswered;
+      autoKick.checked = toDoing || allAnswered || reported;
     };
     f.status.addEventListener('change', predict);
     for (const a of answers) a.input.addEventListener('input', predict);
+    for (const p of prItems) p.input.addEventListener('input', predict);
+    instruction.addEventListener('input', predict);
     predict();
   }
   const msg = el('p', { class: 'status', role: 'status' });
@@ -585,6 +590,7 @@ function openEditor(t) {
           ...(deps.value() || t.depends ? { depends: deps.value() } : {}),
         },
         answers: ans, log: note.value,
+        mergeReport: f.status.value === t.status && reportsMerged(),
         instruction: withPrNotes(instruction.value, prItems.map(({ x, input }) => ({ label: x.label, url: x.url, text: input.value }))),
       };
       const r = applyTaskEdits(text, edits, { who: WHO() });
@@ -627,10 +633,10 @@ function openEditor(t) {
         q.details && q.details.length ? el('ul', { class: 'q-details sub' }, ...q.details.map((d) => el('li', {}, ...linkify(d)))) : null,
         el('div', { class: 'sub' }, '回答: ', ...(q.answer ? linkify(q.answer) : [el('span', { class: 'q-pending' }, '（まだ）')])),
         input)),
-      ...prSection(prItems, t, () => handBackMerged(t, target && autoKick.checked ? target.value : '', () => openEditor(t))),
+      ...prSection(prItems, t, (reported) => handBackMerged(t, target && (autoKick.checked || (reported && !autoKickTouched)) ? target.value : '', () => openEditor(t), reported)),
       el('h3', {}, '指示（回答とは別に）'),
       el('label', { class: 'field' }, instruction,
-        el('span', { class: 'sub' }, '「利用者への質問と回答」の末尾に「- 指示（日付、書き手）: …」として足します。状態は変えません（エージェントは、次に起きたときに読みます。すぐに動かすなら下の「即時実行」）')),
+        el('span', { class: 'sub' }, '「利用者への質問と回答」の末尾に「- 指示（日付、書き手）: …」として足します。状態は変えません。ただし、マージ待ちのタスクに「マージしました」と書くと、作業中（doing）に戻します（エージェントは、次に起きたときに読みます。すぐに動かすなら下の「即時実行」）')),
       el('h3', {}, 'ログ'), note,
       kickRow),
     msg, el('div', { class: 'dlg-actions' }, cancel, next));
@@ -651,8 +657,10 @@ function prSection(items, t, onHandBack) {
   const count = el('span', { class: 'q-open-count' });
   // PR がすべてマージ済み・閉じたら「Claude に戻す」（ログと doing。GitHub の画面でマージしたとき）
   const handBack = el('button', { type: 'button', class: 'primary', hidden: '' }, 'Claude に戻す（マージ済みを記録）');
-  handBack.addEventListener('click', () => { if (onHandBack) onHandBack(); });
-  const handBackNote = el('p', { class: 'sub', hidden: '' }, 'PR はすべてマージ済み・閉じています。「Claude に戻す」で、ログに「マージ済みを確認」を書いて作業中（doing）に戻します（エージェントが残りを確認して完了にします）。下の「保存と同時に実行」がオンなら、即時実行の依頼も一緒に書きます');
+  handBack.addEventListener('click', () => { if (onHandBack) onHandBack(handBack.dataset.unread === '1'); });
+  const HAND_BACK_READ = 'PR はすべてマージ済み・閉じています。「Claude に戻す」で、ログに「マージ済みを確認」を書いて作業中（doing）に戻します（エージェントが残りを確認して完了にします）。下の「保存と同時に実行」がオンなら、即時実行の依頼も一緒に書きます';
+  const HAND_BACK_UNREAD = 'このページは GitLab の MR の状態を読めません。GitLab でマージが済んだら「マージしたので Claude に戻す」を押してください。ログに記録して作業中（doing）に戻し、エージェントが実物を確かめます。下の「保存と同時に実行」がオンなら、即時実行の依頼も一緒に書きます';
+  const handBackNote = el('p', { class: 'sub', hidden: '' }, HAND_BACK_READ);
   // GitHub の PR は、状態と base・head を読んで、いまマージしてよいもの（base が基準ブランチ）と、
   // 前の PR・base の付け替えを待つもの（積み重ねた PR）を分ける。待つものにはマージのボタンを出さない
   const refresh = () => {
@@ -672,7 +680,12 @@ function prSection(items, t, onHandBack) {
       it.actions.replaceChildren(parsePrUrl(it.x.url) && !waiting ? mergeButton(t, it.x) : prPageButtons(it.x, true));
     }
     const allDone = items.every((it) => it.state === 'merged' || it.state === 'closed');
-    handBack.hidden = !(allDone && t.status === 'review' && ctx.canWrite);
+    // 残りが GitLab の MR など、状態を読めないものだけなら、利用者の申告で戻せるようにする
+    const unreadOnly = !allDone && items.every((it) => it.state === 'merged' || it.state === 'closed' || !parsePrUrl(it.x.url));
+    handBack.textContent = unreadOnly ? 'マージしたので Claude に戻す' : 'Claude に戻す（マージ済みを記録）';
+    handBackNote.textContent = unreadOnly ? HAND_BACK_UNREAD : HAND_BACK_READ;
+    handBack.dataset.unread = unreadOnly ? '1' : '';
+    handBack.hidden = !((allDone || unreadOnly) && t.status === 'review' && ctx.canWrite);
     handBackNote.hidden = handBack.hidden;
     const wait = open - now;
     count.textContent = !open ? '' : now && wait > 0 ? ` マージ待ち ${open} 件（いまマージできる ${now} 件・後で ${wait} 件）` : ` マージ待ち ${open} 件`;
@@ -699,7 +712,7 @@ function prSection(items, t, onHandBack) {
         if (b) it.info = { base: b.base && b.base.ref, head: b.head && b.head.ref, defaultBranch: b.base && b.base.repo && b.base.repo.default_branch };
         refresh();
       })
-      .catch(() => { it.state = 'open'; refresh(); it.stateText.textContent = '読み込めませんでした（マージ待ちとして出しています）'; });
+      .catch(() => { it.state = 'open'; it.unread = true; refresh(); it.stateText.textContent = '読み込めませんでした（マージ待ちとして出しています）'; });
   }
   refresh();
   return [el('h3', {}, 'マージする PR / MR', count),
@@ -708,11 +721,11 @@ function prSection(items, t, onHandBack) {
 }
 
 // GitHub の画面でマージ済みのタスクを、ログに記録して作業中（doing）に戻す。agentId があれば即時実行の依頼も同じコミットで書く
-function handBackMerged(t, agentId, back) {
+function handBackMerged(t, agentId, back, reported = false) {
   if (!ctx || !ctx.canWrite || busy) return;
   const before = ctx.texts.get(t.path);
   let r;
-  try { r = applyTaskEdits(before, { log: 'GitHub でマージ済みを確認（ダッシュボード）', handBack: true }, { who: WHO() }); }
+  try { r = applyTaskEdits(before, { log: reported ? '利用者からマージ済みの報告（ダッシュボード）' : 'GitHub でマージ済みを確認（ダッシュボード）', handBack: true }, { who: WHO() }); }
   catch (e) { setStatus(e.message, 'error'); return; }
   const items = [{ path: t.path, before, after: r.text }];
   const kicked = !!agentId && withKick(items, agentId, t.id);

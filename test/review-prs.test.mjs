@@ -1,8 +1,8 @@
 // node --test test/  （マージ待ちのタスクの「マージする PR」と、PR への一言）
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseTask, reviewPrItems } from '../parse.js';
-import { withPrNotes, applyTaskEdits } from '../edit.js';
+import { parseTask, reviewPrItems, taskPhase } from '../parse.js';
+import { withPrNotes, applyTaskEdits, rebaseTaskEdits, saysMerged, mergeReported } from '../edit.js';
 
 const taskText = (status) => `---
 id: 20261203-demo
@@ -93,4 +93,45 @@ test('mergeVerdict: base が基準ブランチでない（積み重ねた）PR �
   assert.equal(v.ok, false);
   assert.match(v.reasons[0], /loop\/x\/m3/);
   assert.match(v.reasons[0], /main に入りません/);
+});
+
+test('saysMerged: マージ済みの報告だけを拾い、予定・条件・否定は拾わない', () => {
+  for (const s of ['マージしました。', 'マージしました', 'マージ済みです', 'マージ済', '#7 をマージした。', 'マージ完了', 'マージしました。README も直してください', 'merged']) assert.equal(saysMerged(s), true, s);
+  for (const s of ['', null, 'マージしてください', 'マージしたら教えて', 'マージしましたら連絡します', 'まだマージしていません', 'マージしていません', 'マージ済みではありません', '後でマージします', 'マージ済みですか？', '未マージです', 'README を直してください']) assert.equal(saysMerged(s), false, String(s));
+});
+
+test('mergeReported: 残りの全部に報告があるときだけ。状態を読めて開いているものがあれば、報告より実物を信じる', () => {
+  const gl = (text = '') => ({ state: 'open', readable: false, text });
+  assert.equal(mergeReported([gl('マージしました。'), gl('マージしました。')]), true);
+  assert.equal(mergeReported([gl('マージしました。'), gl()]), false);
+  assert.equal(mergeReported([gl(), gl()], 'マージしました'), true);
+  assert.equal(mergeReported([{ state: 'merged', readable: true, text: '' }, gl('マージしました')]), true);
+  assert.equal(mergeReported([{ state: 'open', readable: true, text: 'マージしました' }]), false);
+  assert.equal(mergeReported([{ state: 'open', readable: true, text: '' }, gl('マージしました')], 'マージしました'), false);
+  assert.equal(mergeReported([gl(), gl()]), false);
+  assert.equal(mergeReported([], 'マージしました'), true);   // PR の URL の無いタスク
+});
+
+test('マージ済みの報告: 指示を残し、同じ書き換えで doing に戻す。表示は「マージ済み・Claude 確認待ち」', () => {
+  const o = { who: 'dashboard:x', now: '2026-12-23T09:00:00+09:00' };
+  const text = taskText('review').replace('status: review', 'status: review\nclaimed_by: pc1-claude');
+  for (const log of ['', 'メモ']) {
+    const e = { instruction: 'マージしました。', mergeReport: true, log };
+    for (const r of [applyTaskEdits(text, e, o), rebaseTaskEdits(text, text, e, o)]) {
+      const t = parseTask('projects/p/tasks/20261203-demo.md', r.text);
+      assert.equal(t.status, 'doing');
+      assert.match(r.text, /- 指示（2026-12-23、dashboard:x）: マージしました。/);
+      assert.equal(taskPhase(t), 'merged', r.text);
+    }
+  }
+  // マージ待ち・判断待ち以外の状態は変えない
+  assert.match(applyTaskEdits(text.replace('status: review', 'status: blocked'), { instruction: 'マージしました。', mergeReport: true }, o).text, /status: blocked/);
+});
+
+test('taskPhase: PC の見回りがマージを検知して doing に戻したものは「マージ済み・Claude 確認待ち」', () => {
+  const text = taskText('doing').replace('status: doing', 'status: doing\nclaimed_by: pc1-claude');
+  const seen = `${text}- 2026-12-23T09:00:00+09:00 [pc1-claude] マージ済みを確認（見回り。1 件: https://gitlab.com/g/r/-/merge_requests/2）。status: review → doing\n`;
+  assert.equal(taskPhase(parseTask('projects/p/tasks/20261203-demo.md', seen)), 'merged');
+  assert.equal(taskPhase(parseTask('projects/p/tasks/20261203-demo.md', seen), new Set(['20261203-demo'])), 'running');
+  assert.equal(taskPhase(parseTask('projects/p/tasks/20261203-demo.md', `${seen}- 2026-12-23T09:05:00+09:00 [pc1-claude] claim\n`)), 'doing');
 });

@@ -222,7 +222,8 @@ export function kickRequest({ by, task = '', now = isoLocal() }) {
   return JSON.stringify({ requestedAt: now, by: oneLine(by), task: t }, null, 2) + '\n';
 }
 
-// 1 つのタスクの書き換えをまとめて行う。edits = { front?: {キー: 値}, answers?: {Q1: '…'}, instruction?: '利用者からの指示', log?: '出来事' }。
+// 1 つのタスクの書き換えをまとめて行う。edits = { front?: {キー: 値}, answers?: {Q1: '…'}, instruction?: '利用者からの指示', log?: '出来事',
+// handBack?: マージしたので doing に戻す, mergeReport?: 利用者がマージ済みと報告したので doing に戻す }。
 // front の値が元と同じものは書かない。何か変わったら updated を now にし、ログに 1 行を足す（log が無ければ変更の要約）
 export function applyTaskEdits(text, edits, { who, now = isoLocal() } = {}) {
   let out = String(text);
@@ -251,14 +252,15 @@ export function applyTaskEdits(text, edits, { who, now = isoLocal() } = {}) {
   if (!('status' in front) && USER_TURN.includes(fmNow.status || '')) {
     const qs = parseQuestions(out);
     const allAnswered = answered > 0 && qs.length > 0 && qs.every((q) => q.answer);
-    if (allAnswered || edits.handBack) {
+    if (allAnswered || edits.handBack || edits.mergeReport) {
       front.status = 'doing';
-      notes.push(`${allAnswered ? '回答がそろったので' : 'マージしたので'} status: ${fmNow.status} → doing（エージェントの番）`);
+      notes.push(`${edits.mergeReport ? 'マージ済みの報告があったので' : allAnswered ? '回答がそろったので' : 'マージしたので'} status: ${fmNow.status} → doing（エージェントの番）`);
     }
   }
   if (!notes.length && !oneLine(edits.log)) return { text: String(text), changed: false, notes };
   out = setFrontMatter(out, { ...front, updated: now });
-  out = appendLog(out, `${now} [${who}] ${oneLine(edits.log) || notes.join('、')}`);
+  const memo = oneLine(edits.log);
+  out = appendLog(out, `${now} [${who}] ${memo ? memo + (edits.mergeReport && front.status === 'doing' ? '（マージ済みの報告）' : '') : notes.join('、')}`);
   return { text: out, changed: true, notes };
 }
 
@@ -580,6 +582,24 @@ export function linkSegments(text) {
 export function withPrNotes(instruction, notes = []) {
   const lines = notes.filter((n) => oneLine(n.text)).map((n) => `${oneLine(n.label)}（${oneLine(n.url)}）について: ${oneLine(n.text)}`);
   return [String(instruction || '').trim(), ...lines].filter(Boolean).join('\n');
+}
+
+// 「マージしました」の報告か。これからする・していない・条件の話（「マージしたら」「まだマージしていません」「後でマージします」）は報告とみなさない
+export function saysMerged(text) {
+  const s = String(text || '');
+  if (/まだ|未マージ|(?:後で|あとで).{0,10}マージ|(?:マージ|統合)(?:済み?)?(?:でき|は?して(?:い)?(?:ない|ませ)|(?:で|じゃ)は?(?:ない|ありません))|取り消|取りやめ/.test(s)) return false;
+  return /マージ(?:を)?(?:しました(?!ら)|完了|済み?(?![^。\n]*(?:か[？?。]?$|なら|たら))|した(?=$|[。．.!！\s、]))|\bmerged\b/i.test(s);
+}
+
+// マージ待ち（review）のタスクで、利用者の報告から、残りの PR / MR がすべてマージ済みとみなせるか。
+// items: [{ state: 'open' | 'merged' | 'closed' | 'unknown', text: 一言 }]、instruction: 指示の欄。
+// 指示の欄の報告はタスク全体のこと、一言の報告はその PR のこと。PR の状態を読めて「開いている」（readable）ものは、報告より実物を信じる。
+// 実際の確認はエージェントが行う（違っていれば review に戻す）
+export function mergeReported(items, instruction = '') {
+  const left = (items || []).filter((x) => x.state !== 'merged' && x.state !== 'closed');
+  if (left.some((x) => x.readable && x.state === 'open')) return false;
+  if (saysMerged(instruction)) return true;
+  return (items || []).some((x) => saysMerged(x.text)) && left.every((x) => saysMerged(x.text));
 }
 
 // 利用者からの指示（質問への回答とは別に、その場で思いついたこと）を「## 利用者への質問と回答」の末尾に足す。
