@@ -232,6 +232,7 @@ async function load(token, { keepVerdicts = false, restore = null } = {}) {
   if (anchor) holdPosition(anchor, inner);
   newRequestForm = ctx.canWrite ? buildNewRequestForm(roster) : null;
   $('newRequestBtn').hidden = !ctx.canWrite;
+  if (!shown) $('tokenBox').open = false;   // 表示し直したときは、入力の画面を閉じる（表示中の読み直しでは、開いたままにする）
   showAccounts();
   setStatus(`${me.login} として表示しています（${new Date().toLocaleString()} 時点${autoReloadMinutes() ? `。${autoReloadMinutes()} 分ごとに自動で再読み込みします（操作中は見送り）` : '。自動では再読み込みしません'}）${ctx.canWrite ? '。書き込みできます' : '。書き込みの権限が無いので、参照だけです'}`, 'ok');
 }
