@@ -3,11 +3,12 @@
 // トークンに書き込みの権限があれば、タスクの書き換え・並べ替え・依頼の登録を、確認の画面（差分）のあと 1 回 = 1 コミットで書く。
 // このページ（公開）には、データを置かない。読めるかどうかは、トークンの権限（非公開の loop-control を読めるか）で決まる。
 // 表示はすべて textContent と、組み立てた href（github.com / gitlab.com と、このリポジトリの blob だけ）で入れる。
+import { doneTime, filterDone, groupByDay, blobsQuery, blobsResult } from './done.js';
 import {
   parseTask, sortTasks, parseInbox, pickFiles, ageText, isOrgMember,
   parseProject, parseRoster, findPullRequests, taskSignal, pcSignal, overallSignal,
   countByProject, countByDay, doneRatio, absText, usageView, nextResume, sleepView, sleepStateView, nextWakeView,
-  taskPhase, runningTaskIds, PHASE_JA, PHASE_TURN, questionState, autoReloadHold, AUTO_RELOAD_MINUTES, reviewPrItems, prMergeOrder, prsFinished, compactPrs,
+  taskPhase, runningTaskIds, PHASE_JA, PHASE_TURN, questionState, autoReloadHold, AUTO_RELOAD_MINUTES, reviewPrItems, prMergeOrder, prsFinished, compactPrs, section,
   DEP_JA, parseDepends, dependsText, dependencyState, dependencyIndex, dependents, dependencyCycles, parsePause,
 } from './parse.js';
 import {
@@ -1472,55 +1473,95 @@ function render({ branch, tasks, pcs, inbox, projects, roster, archivedCount, ag
   $('main').hidden = false;
 }
 
-// ---- 完了（archive/）の節: 戻す・追記・コピーして起票（節を開いたときだけ、新しいものから読む） ----
+// ---- 「最近の完了」の節: 終わったものを日ごとに見る・探す・詳細から戻す・追記・コピーして起票（節を開いたときだけ読む） ----
+// 完了（archive/）は、まとめて読んで完了の新しい順に並べる。アーカイブ（archived/）は、選んだときだけ足す（20261224-dashboard-done-section-review）
 
-const DONE_PAGE = 20;            // 1 回に読む完了のタスクの数（API を 1 件 1 回）
-let doneShown = DONE_PAGE;       // 読む・出す数（「もっと読む」で増やす。読み込みのたびに戻す）
-
-const byIdDesc = (a, b) => b.split('/').pop().localeCompare(a.split('/').pop());
+const DONE_PAGE = 20;            // 1 回に出す数（「さらに表示」で増やす。読み込みのたびに戻す。API は使わない）
+let doneShown = DONE_PAGE;
+const DONE_REST = 60;            // まとめ読み（GraphQL）が使えないときに、1 件ずつ読む数の上限
+let doneSkipped = 0;             // 上限のため読まなかった数
+const doneFilter = { q: '', project: '', aged: false };   // 絞り込み（このページを開いている間だけ覚える）
 
 function renderDone({ files, projects, branch }) {
   const box = $('done');
   const fold = box.closest('details');
-  // 完了（archive/）とアーカイブ（archived/）を ID の新しい順に並べる（アーカイブは完了の割合には数えない）
-  const donePaths = [...files.archived, ...(files.aged || [])];
-  const total = donePaths.length;
-  $('doneCount').textContent = `（${files.archived.length} 件${(files.aged || []).length ? `・アーカイブ ${files.aged.length} 件` : ''}）`;
+  const aged = files.aged || [];
+  $('doneCount').textContent = `（${files.archived.length} 件${aged.length ? `・アーカイブ ${aged.length} 件` : ''}）`;
+  const list = el('div', {});
+  const paths = () => [...files.archived, ...(doneFilter.aged ? aged : [])];
+  const failed = (e) => list.replaceChildren(el('p', { class: 'status error' }, `読み込めませんでした（${e.status || e.message}）。「再読み込み」からやり直してください`));
+  const drawList = () => {
+    const rows = filterDone(paths().map((p) => archivedCache && archivedCache.get(p)).filter(Boolean), doneFilter);
+    if (!rows.length) { list.replaceChildren(el('p', { class: 'note' }, doneFilter.q || doneFilter.project ? '当てはまるタスクはありません' : '完了したタスクはありません')); return; }
+    const body = groupByDay(rows).flatMap((g) => {
+      const shown = g.rows.filter((t) => rows.indexOf(t) < doneShown);
+      return shown.length ? [el('tr', { class: 'day' }, el('th', { colspan: '3', scope: 'colgroup' }, `${g.label} ${g.rows.length} 件`)), ...shown.map((t) => doneRow(t, projects, branch))] : [];
+    });
+    const rest = rows.length - doneShown;
+    const more = rest > 0 ? el('button', { type: 'button', class: 'mini' }, `さらに表示（あと ${rest} 件）`) : null;
+    if (more) more.addEventListener('click', () => { doneShown += DONE_PAGE; drawList(); });
+    list.replaceChildren(el('div', { class: 'scroll' }, el('table', { class: 'done-table' },
+      el('thead', {}, el('tr', {}, ...['タスク', '成果（PR / MR）', ''].map((h) => el('th', {}, h)))), el('tbody', {}, ...body))), ...(more ? [el('p', {}, more)] : []),
+      ...(doneSkipped ? [el('p', { class: 'note' }, `まとめ読みが使えないため、起票の新しいものから読みました。残り ${doneSkipped} 件は「再読み込み」で続きを読みます`)] : []));
+  };
+  const readAll = () => {
+    const missing = paths().filter((p) => !archivedTexts.has(p)).sort(byIdDesc);
+    if (!missing.length) { doneSkipped = 0; drawList(); return; }
+    const note = el('p', { class: 'note' }, `読み込み中…（0 / ${missing.length} 件）`);
+    list.replaceChildren(note);
+    readArchived(missing, (n) => { note.textContent = `読み込み中…（${n} / ${missing.length} 件）`; }, DONE_REST).then((n) => { doneSkipped = n; drawList(); }, failed);
+  };
   const draw = () => {
-    if (!total) { box.replaceChildren(el('p', { class: 'note' }, '完了したタスクはありません')); return; }
-    const paths = [...donePaths].sort(byIdDesc).slice(0, doneShown);
-    const unread = paths.filter((p) => !archivedTexts.has(p));
-    if (unread.length) {
-      box.replaceChildren(el('p', { class: 'note' }, `読み込み中…（${unread.length} 件。API を ${unread.length} 回）`));
-      readArchived(unread).then(draw, (e) => box.replaceChildren(el('p', { class: 'status error' }, `読み込めませんでした（${e.status || e.message}）。「再読み込み」からやり直してください`)));
-      return;
-    }
-    const rows = paths.map((p) => archivedCache.get(p)).filter(Boolean);
-    const table = el('table', {},
-      el('thead', {}, el('tr', {}, ...['状態', '案件', 'タスク', '段階', '更新', ...(ctx.canWrite ? ['操作'] : [])].map((h) => el('th', {}, h)))),
-      el('tbody', {}, ...rows.map((t) => {
-        const pj = projects.get(t.project);
-        return el('tr', {},
-          el('td', {}, el('span', { class: `badge st-${t.status}` }, t.status === 'dropped' ? '取りやめ' : t.status === 'done' ? '完了' : t.status === 'archived' ? 'アーカイブ' : STATUS_JA[t.status] || t.status)),
-          el('td', {}, link(pj ? blobUrl(branch, pj.path) : '', t.project)),
-          el('td', {}, link(blobUrl(branch, t.path), t.title || t.id), el('div', { class: 'sub' }, t.id)),
-          el('td', {}, t.stage),
-          el('td', {}, t.updated ? ageText(t.updated) : '—', el('div', { class: 'sub' }, t.updated || '')),
-          ctx.canWrite ? el('td', {}, el('div', { class: 'ops' }, reopenButton(t), addendumButton(t), copyButton(t, () => archivedTexts.get(t.path)))) : null);
-      })));
-    let more = null;
-    if (total > doneShown) {
-      const n = Math.min(DONE_PAGE, total - doneShown);
-      more = el('button', { type: 'button', class: 'mini' }, `さらに読み込む（次の ${n} 件。API を ${n} 回）`);
-      more.addEventListener('click', () => { doneShown += DONE_PAGE; draw(); });
-    }
-    box.replaceChildren(
-      el('p', { class: 'sub' }, `新しい順（タスク ID の日付）に ${rows.length} / ${total} 件。「戻す」は archive/ から tasks/ に移して担当を空にします。「コピーして起票」は依頼（原文）を写した新しいタスクを作ります（完了か否かによらない）`),
-      el('div', { class: 'scroll' }, table), more ? el('p', {}, more) : null);
+    const q = el('input', { type: 'search', placeholder: '件名・ID・成果物で探す', 'aria-label': '完了したタスクを探す', value: doneFilter.q });
+    q.addEventListener('input', () => { doneFilter.q = q.value; doneShown = DONE_PAGE; drawList(); });
+    const ids = [...new Set([...files.archived, ...aged].map((p) => p.split('/')[1]))].sort();
+    const pj = el('select', { 'aria-label': '案件' }, el('option', { value: '' }, 'すべての案件'), ...ids.map((x) => el('option', { value: x }, x)));
+    pj.value = doneFilter.project;
+    pj.addEventListener('change', () => { doneFilter.project = pj.value; doneShown = DONE_PAGE; drawList(); });
+    const old = el('input', { type: 'checkbox' });
+    old.checked = doneFilter.aged;
+    old.addEventListener('change', () => { doneFilter.aged = old.checked; doneShown = DONE_PAGE; readAll(); });
+    box.replaceChildren(el('div', { class: 'done-filter' }, q, pj, aged.length ? el('label', { class: 'check' }, old, ` アーカイブ（古い ${aged.length} 件）も含める`) : null), list);
+    readAll();
   };
   if (fold.open) draw();
-  else box.replaceChildren(el('p', { class: 'note' }, '開くと、新しいものから読みます'));
+  else box.replaceChildren(el('p', { class: 'note' }, '開くと、最近終わったタスクを日ごとに表示します'));
   fold.ontoggle = () => { if (fold.open && ctx) draw(); };
+}
+
+const byIdDesc = (a, b) => b.split('/').pop().localeCompare(a.split('/').pop());
+
+function doneRow(t, projects, branch) {
+  const pj = projects.get(t.project);
+  const prs = findPullRequests(t.refsText, pj ? pj.repos : []);
+  const detail = el('button', { type: 'button', class: 'mini' }, '詳細');
+  detail.addEventListener('click', () => openDoneDetail(t, prs, branch));
+  const mark = t.status === 'dropped' ? '取りやめ' : t.aged ? 'アーカイブ' : '';
+  const ms = doneTime(t);
+  return el('tr', {},
+    el('td', {}, mark ? el('span', { class: `badge st-${t.status}` }, mark) : null, mark ? ' ' : null, link(blobUrl(branch, t.path), t.title || t.id),
+      el('div', { class: 'sub' }, `${t.project}${ms ? `・${new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}`)),
+    el('td', {}, prs.length ? el('ul', { class: 'prs' }, ...prs.slice(0, 2).map((x) => el('li', {}, link(x.url, x.label))), prs.length > 2 ? el('li', { class: 'sub' }, `ほか ${prs.length - 2} 件`) : null) : el('span', { class: 'sub' }, '—')),
+    el('td', {}, detail));
+}
+
+// 詳細: 成果物・未確認の全文と、戻す・追記・コピーして起票
+function openDoneDetail(t, prs, branch) {
+  const text = archivedTexts.get(t.path);
+  if (text == null) return;
+  const dlg = $('dialog');
+  const part = (name) => section(text, name).replace(/<!--[\s\S]*?-->/g, '').trim();
+  const block = (title, body) => (body ? [el('h3', {}, title), el('p', { class: 'pre' }, ...linkify(body))] : []);
+  const close = el('button', { type: 'button' }, '閉じる');
+  close.addEventListener('click', () => dlg.close());
+  dlg.replaceChildren(
+    el('div', { class: 'dlg-head' }, el('h2', {}, t.title || t.id), closeX(dlg)),
+    el('div', { class: 'dlg-body' },
+      el('p', { class: 'sub' }, link(blobUrl(branch, t.path), t.path), t.updated ? ` ・ ${new Date(t.updated).toLocaleString()}` : ''),
+      ...block('成果物', part('成果物') || '（記載なし）'),
+      ...block('未確認・推測', part('未確認・推測'))),
+    el('div', { class: 'dlg-actions' }, close, ...(ctx.canWrite ? [copyButton(t, () => archivedTexts.get(t.path)), addendumButton(t), reopenButton(t)] : [])));
+  if (!dlg.open) dlg.showModal();
 }
 
 function reopenButton(t) {
@@ -1744,11 +1785,36 @@ let archivedCache = null;        // 読んだ完了のタスク（パス → タ
 let archivedTexts = new Map();   // 読んだ完了のタスクの本文（パス → 本文。戻す・追記に使う）
 
 // 完了のタスク（archive/）を、読んだ時点のコミットで読む（まだ読んでいないものだけ）
-async function readArchived(paths) {
-  const missing = paths.filter((p) => !archivedTexts.has(p));
-  const texts = await mapLimit(missing, 6, (p) => gh(ctx.token, `${REPO()}/contents/${p.split('/').map(encodeURIComponent).join('/')}?ref=${ctx.head.sha}`, { raw: true }).then((r) => r.body));
+// まず GraphQL で 40 件ずつまとめて読み、使えない・読めないものだけを REST で 1 件ずつ読む。onProgress(読めた数)
+// restLimit: REST で読む数の上限（何百件も続けて呼ばない）。paths の前から読み、読まなかった数を返す
+const BLOB_BATCH = 40;
+const blobTexts = new Map();       // blob の sha → 本文。sha が同じなら中身も同じなので、再読み込みをまたいで使う（トークンを削除したら消す）
+async function readArchived(paths, onProgress = () => {}, restLimit = Infinity) {
+  const at = ctx;   // 読んでいる間に再読み込みされたら、古い結果を新しい状態に混ぜない
+  const keep = (p, text) => { archivedTexts.set(p, text); (archivedCache ||= new Map()).set(p, parseTask(p, text)); };
+  const all = paths.filter((p) => !archivedTexts.has(p));
+  const batches = [];
+  for (const p of all) { const x = blobTexts.get(ctx.blobs.get(p)); if (x != null) keep(p, x); }
+  const known = all.filter((p) => !archivedTexts.has(p) && /^[0-9a-f]{40,64}$/.test(ctx.blobs.get(p) || ''));
+  for (let i = 0; i < known.length; i += BLOB_BATCH) batches.push(known.slice(i, i + BLOB_BATCH));
+  let n = 0;
+  await mapLimit(batches, 3, async (ps) => {
+    const oids = ps.map((p) => at.blobs.get(p));
+    let texts;
+    try { texts = blobsResult(((await gh(at.token, '/graphql', { method: 'POST', body: { query: blobsQuery(oids), variables: { o: CONFIG.owner, r: CONFIG.repo } } })).body.data || {}).repository, oids); }
+    catch { return; }   // 下の REST で読む
+    if (ctx !== at) return;
+    ps.forEach((p, i) => { if (texts[i] != null) { keep(p, texts[i]); blobTexts.set(oids[i], texts[i]); n++; } });
+    onProgress(n);
+  });
+  if (ctx !== at) return 0;
+  const left = all.filter((p) => !archivedTexts.has(p));
+  const missing = left.slice(0, restLimit);
+  const texts = await mapLimit(missing, 6, (p) => gh(ctx.token, `${REPO()}/contents/${p.split('/').map(encodeURIComponent).join('/')}?ref=${at.head.sha}`, { raw: true }).then((r) => { onProgress(++n); return r.body; }));
+  if (ctx !== at) return 0;
   archivedCache ||= new Map();
-  missing.forEach((p, i) => { archivedTexts.set(p, texts[i]); archivedCache.set(p, parseTask(p, texts[i])); });
+  missing.forEach((p, i) => { keep(p, texts[i]); if (at.blobs.get(p)) blobTexts.set(at.blobs.get(p), texts[i]); });
+  return left.length - missing.length;
 }
 
 const ganttDays = () => { const d = Number(prefs.get('ganttDays')); return GANTT_PERIODS.includes(d) ? d : GANTT_DEFAULT; };
@@ -2585,7 +2651,7 @@ function init() {
   $('reload').addEventListener('click', () => { const t = loadToken(); if (t) reloadAll(t); else setStatus('トークンを入れてください'); });
   setupAutoReload();
   setupSelectionExit();
-  $('forget').addEventListener('click', () => { clearToken(); clearToken(KEY2); ctx = null; showAltAccount(); if ($('dialog').open) $('dialog').close(); $('main').hidden = true; $('newRequestBtn').hidden = true; setStatus('トークンを削除しました'); });
+  $('forget').addEventListener('click', () => { clearToken(); clearToken(KEY2); ctx = null; blobTexts.clear(); showAltAccount(); if ($('dialog').open) $('dialog').close(); $('main').hidden = true; $('newRequestBtn').hidden = true; setStatus('トークンを削除しました'); });
   $('newRequestBtn').addEventListener('click', openNewRequest);
   restoreFolds();
   const t = loadToken();
