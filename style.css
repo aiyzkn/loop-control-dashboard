@@ -537,6 +537,12 @@ div.ops { display: flex; flex-wrap: wrap; gap: 4px; }
 .pause-bar.active { border-color: #b26a00; background: rgba(255, 170, 0, 0.12); }
 .pause-bar .pause-actions { margin-top: 6px; display: flex; gap: 8px; }
 
+/* 最近の完了 */
+.done-filter { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 4px 0 8px; }
+.done-filter input[type="search"] { flex: 1 1 14em; max-width: 28em; }
+.done-table tr.day th { text-align: left; background: var(--card); padding-top: 8px; }
+.done-table ul.prs { margin: 0; }
+
 /* QR コード: 読み取れるよう、どの表示の色でも白地に黒 */
 .qr { display: block; width: min(320px, 80vw); height: auto; margin: 8px auto; }
 .qr-bg { fill: #fff; }
