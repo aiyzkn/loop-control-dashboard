@@ -971,7 +971,7 @@ function renderBoard(open, { pending = false } = {}) {
       const box = el('input', { type: 'checkbox', class: 'card-check', 'aria-label': `${t.title || t.id} を選択` });
       const card = el('div', { class: `task-card st-${t.status} ph-${taskPhase(t, runningTaskIds((view && view.pcs) || []))}`, draggable: 'true', tabindex: '0', 'data-id': t.id, 'aria-label': `${t.title || t.id}（${PRIORITY_JA[p]}の ${i + 1} 番目）。Alt + 矢印キーで動かす。Space キーで選択する` },
         el('div', {}, box, phaseBadge(t), ' ', el('span', { class: 'sub' }, t.project)),
-        el('div', { class: 'card-title' }, t.title || t.id),
+        el('div', { class: 'card-title clamp3', title: t.title || t.id }, t.title || t.id),
         el('div', { class: 'card-foot' }, el('span', { class: 'sub' }, t.order != null ? `order ${t.order}` : 'order なし'),
           el('span', { class: 'card-btns' },
             btn('↑', '上へ', up, i === 0), btn('↓', '下へ', down, i === columns[p].length - 1),
@@ -997,7 +997,20 @@ function renderBoard(open, { pending = false } = {}) {
     const all = el('button', { type: 'button', class: 'mini col-all' });
     all.addEventListener('click', () => toggleSelected(ids, !ids.every((id) => selection.ids.has(id))));
     if (ids.length) headers.push(() => { const full = ids.every((id) => selection.ids.has(id)); all.textContent = full ? '全解除' : '全選択'; all.setAttribute('aria-label', `${PRIORITY_JA[p]}の列を${all.textContent}`); });
-    return el('div', { class: `col pr-${p}` }, el('h3', {}, `${PRIORITY_JA[p]}（${columns[p].length}）`, ids.length ? all : null), list);
+    let toggle = null;
+    if (columns[p].length > BOARD_LIMIT) {
+      const key = `board:${p}`;
+      toggle = el('button', { type: 'button', class: 'mini more-btn' });
+      const draw = () => {
+        const open = expanded.has(key);
+        list.classList.toggle('capped', !open);
+        toggle.textContent = open ? '折りたたむ' : `すべて表示（${columns[p].length} 件）`;
+        toggle.setAttribute('aria-expanded', String(open));
+      };
+      toggle.addEventListener('click', () => { if (!expanded.delete(key)) expanded.add(key); draw(); });
+      draw();
+    }
+    return el('div', { class: `col pr-${p}` }, el('h3', {}, `${PRIORITY_JA[p]}（${columns[p].length}）`, ids.length ? all : null), list, toggle);
   });
   const quick = el('input', { type: 'checkbox', id: 'quickReorder' });
   quick.checked = !!prefs.get('quickReorder');
@@ -1015,11 +1028,38 @@ function renderBoard(open, { pending = false } = {}) {
     if (top !== null) window.scrollBy(0, grid.getBoundingClientRect().top - top);
   };
   syncSelection();
+  // 列の中のスクロールの位置は、描き直しても保つ
+  const scrolled = new Map([...board.querySelectorAll('.col-list')].map((x) => [x.dataset.priority, x.scrollTop]));
   board.replaceChildren(
     el('div', { class: 'board-tools' },
       el('p', { class: 'note' }, '列の中・列の間でカードを動かすと、優先度（priority）と並びの順（order）を書き換えます。キーボードでは、カードを選んで Alt + 矢印キー。カードをクリックすると選択モードになり、選んだタスクの優先度・段階・割り当てなどをまとめて変更できます（もう一度クリック・Esc・カンバンの外をクリックで解除）。'),
       el('span', {}, el('label', {}, quick, ' 確認を省略してすぐ送信（このブラウザに保存する）'))),
     bar.node, grid);
+  for (const x of grid.querySelectorAll('.col-list')) x.scrollTop = scrolled.get(x.dataset.priority) || 0;
+}
+const BOARD_LIMIT = 5;   // これより多い列は、高さを抑える
+const TASK_LIMIT = 12;   // タスクの表で、最初に出す行数（利用者の対応が要る行は、後ろでも出す）
+const PR_LIMIT = 10;     // 未マージの PR / MR
+const LIST_LIMIT = 5;    // マージの流れの順番待ち・マージしたあとのタスク
+const INBOX_LIMIT = 8;   // 受付の未整理
+
+// ---- 長い一覧・長い文で画面が伸びないようにする（20261224-loopkit-long-content-ui） ----
+// 「残りを表示」で開いたもの。描き直し（自動の再読み込みなど）をまたいで保つ
+const expanded = new Set();
+// nodes の limit 件目より後ろを隠し、開閉するボタンを返す（隠すものが無ければ null）。keep(i) が真のものは、後ろでも隠さない
+function foldExtra(key, nodes, limit, keep = () => false) {
+  const extra = nodes.filter((_, i) => i >= limit && !keep(i));
+  if (!extra.length) return null;
+  const b = el('button', { type: 'button', class: 'mini more-btn' });
+  const draw = () => {
+    const open = expanded.has(key);
+    for (const n of extra) n.hidden = !open;
+    b.textContent = open ? '折りたたむ' : `残り ${extra.length} 件を表示`;
+    b.setAttribute('aria-expanded', String(open));
+  };
+  b.addEventListener('click', () => { if (!expanded.delete(key)) expanded.add(key); draw(); });
+  draw();
+  return b;
 }
 
 // このブラウザに保存する設定（開閉・確認を省くか・表示の色）。保存できない環境では、その場だけ
@@ -1335,7 +1375,28 @@ function render({ branch, tasks, pcs, inbox, projects, roster, archivedCount, ag
     if (btn) btn.addEventListener('click', () => requestKick(id));
     return el('div', {}, btn,
       pending ? el('div', { class: 'sub warn' }, '依頼中（PC が見に行くのを待っている）') : null,
-      last ? el('div', { class: 'sub' }, `前の依頼${last.task ? `（${last.task}）` : ''}: ${last.result || ''}${last.handledAt ? `・${ageText(last.handledAt)}` : ''}${last.kept ? '（残して、やり直し待ち）' : ''}`) : null);
+      last ? el('div', { class: 'sub clamp3', title: lastRequestText(last) }, lastRequestText(last)) : null);
+  };
+  const lastRequestText = (last) => `前の依頼${last.task ? `（${last.task}）` : ''}: ${last.result || ''}${last.handledAt ? `・${ageText(last.handledAt)}` : ''}${last.kept ? '（残して、やり直し待ち）' : ''}`;
+  // 判断の欄。理由と即時実行の結果の全文は、「詳細」のダイアログで見る
+  const decisionCell = (p) => {
+    const decision = DECISION_JA[p.decision] || p.decision || '';
+    const last = p.lastRequest;
+    const detail = p.reason || last ? el('button', { type: 'button', class: 'mini pc-detail', 'aria-label': `${p.agentId || ''} の判断の詳細` }, '詳細') : null;
+    if (detail) detail.addEventListener('click', () => {
+      const dlg = $('dialog');
+      const close = el('button', { type: 'button' }, '閉じる');
+      close.addEventListener('click', () => dlg.close());
+      dlg.replaceChildren(
+        el('div', { class: 'dlg-head' }, el('h2', {}, `${p.agentId || ''} の判断`), closeX(dlg)),
+        el('div', { class: 'dlg-body' },
+          el('p', { class: 'sub' }, `${p.pc || ''}・最後の確認 ${p.updatedAt || '—'}`),
+          el('h3', {}, `判断: ${decision || '—'}`), el('p', { class: 'pre' }, p.reason || '—'),
+          ...(last ? [el('h3', {}, '即時実行'), el('p', { class: 'pre' }, lastRequestText(last))] : [])),
+        el('div', { class: 'dlg-actions' }, close));
+      if (!dlg.open) dlg.showModal();
+    });
+    return el('td', { class: 'reason-cell' }, decision, el('div', { class: 'sub clamp3', title: p.reason || '' }, p.reason || ''), detail);
   };
 
   // PC の利用率（5 時間・週）の欄。値は statusline-usage.ps1 が最後に書いた時点のもの（usage.capturedAt）
@@ -1401,12 +1462,12 @@ function render({ branch, tasks, pcs, inbox, projects, roster, archivedCount, ag
         usageCell(p, 'sevenDay'),
         el('td', { class: stale ? 'warn' : '' }, ageText(p.updatedAt), el('div', { class: 'sub' }, p.updatedAt || '')),
         sleepCell(p),
-        el('td', {}, DECISION_JA[p.decision] || p.decision || '', el('div', { class: 'sub' }, p.reason || '')),
+        decisionCell(p),
         el('td', {}, sess),
         resumeCell(p),
         el('td', {}, p.weeklyNextAt ? `${ageText(p.weeklyNextAt)}（${p.weeklyNextAt}）` : '—'),
         el('td', {}, p.lastLaunchedAt ? `${ageText(p.lastLaunchedAt)}（${p.lastKind || ''}）` : '—'),
-        el('td', {}, kickCell(p)),
+        el('td', { class: 'kick-cell' }, kickCell(p)),
       );
     });
     pcBody.replaceChildren(el('table', {},
@@ -1419,7 +1480,7 @@ function render({ branch, tasks, pcs, inbox, projects, roster, archivedCount, ag
   const allPrUrls = [];
   if (open.length === 0) taskBody.replaceChildren(el('p', { class: 'note' }, '進行中・待ちのタスクはありません'));
   else {
-    taskBody.replaceChildren(el('table', {},
+    const table = el('table', {},
       // 列の順: 目で追う順（信号 → いまの状態 → 優先 → 何のタスクか → 誰が → どこまで → PR → 操作）。案件・段階・ID はタスクの欄の 2 行目にまとめた。
       // 行は 2〜3 行の高さに抑え（現在地は 2 行で切る）、全文と PR のすべては「詳細」のダイアログで見る
       el('thead', {}, el('tr', {}, ...['信号', '状態', '優先', 'タスク', '担当', '現在地', '未マージの PR / MR', '操作'].map((h) => el('th', {}, h)))),
@@ -1436,7 +1497,7 @@ function render({ branch, tasks, pcs, inbox, projects, roster, archivedCount, ag
           el('td', {}, signal(taskSignal(t, now))),
           el('td', {}, phaseBadge(t), stageBar(t, prs.length > 0)),
           el('td', { class: 'pr-' + t.priority }, PRIORITY_JA[t.priority] || t.priority),
-          el('td', { class: 'task-cell' }, link(blobUrl(branch, t.path), t.title || t.id),
+          el('td', { class: 'task-cell' }, el('div', { class: 'clamp', title: t.title || t.id }, link(blobUrl(branch, t.path), t.title || t.id)),
             el('div', { class: 'sub' }, link(p ? blobUrl(branch, p.path) : '', t.project), ` ・ ${t.stage || ''} ・ ${t.id}`)),
           el('td', {}, agentLink(who, roster, branch, files), el('div', { class: 'sub' }, t.heartbeatAt ? '印 ' + ageText(t.heartbeatAt) : '')),
           el('td', { class: 'progress-cell' }, progress ? el('div', { class: 'clamp', title: progress }, t.progress, t.next ? el('div', { class: 'sub' }, '次: ' + t.next) : null) : el('span', { class: 'sub' }, '—')),
@@ -1444,7 +1505,9 @@ function render({ branch, tasks, pcs, inbox, projects, roster, archivedCount, ag
             (c.rest || c.done) ? el('div', { class: 'sub' }, [c.rest ? `ほか ${c.rest} 件` : '', c.done ? `マージ済み・閉じた ${c.done} 件` : ''].filter(Boolean).join('・')) : null),
           el('td', {}, el('div', { class: 'ops' }, detail, ctx.canWrite ? editButton(t) : null, ctx.canWrite ? copyButton(t, () => ctx.texts.get(t.path)) : null)));
       })),
-    ));
+    );
+    const more = foldExtra('tasks', [...table.tBodies[0].rows], TASK_LIMIT, (i) => ['waiting', 'blocked'].includes(open[i].status) || open[i].questions.some((q) => !q.answer));
+    taskBody.replaceChildren(...[table, more].filter(Boolean));
     loadTaskPrStates(allPrUrls);
   }
 
@@ -1479,9 +1542,12 @@ function render({ branch, tasks, pcs, inbox, projects, roster, archivedCount, ag
 
   // 受付と、手が空いた時の定義
   const ib = $('inbox');
-  ib.replaceChildren(
+  const inboxRows = inbox.items.map((i) => el('li', {}, i.urgent ? el('span', { class: 'badge st-blocked' }, '緊急') : null, i.solo ? el('span', { class: 'badge pr-solo-badge' }, '単独') : null, i.urgent || i.solo ? ' ' : null, i.heading));
+  const inboxMore = foldExtra('inbox', inboxRows, INBOX_LIMIT, (i) => inbox.items[i].urgent);
+  ib.replaceChildren(...[
     el('h3', {}, `受付の未整理 ${inbox.items.length} 件`),
-    inbox.items.length ? el('ul', {}, ...inbox.items.map((i) => el('li', {}, i.urgent ? el('span', { class: 'badge st-blocked' }, '緊急') : null, i.solo ? el('span', { class: 'badge pr-solo-badge' }, '単独') : null, i.urgent || i.solo ? ' ' : null, i.heading))) : el('p', { class: 'note' }, 'ありません'),
+    inbox.items.length ? el('ul', { class: 'inbox-items' }, ...inboxRows) : el('p', { class: 'note' }, 'ありません'),
+    inboxMore,
     el('h3', {}, `手が空いた時に実行するタスク ${inbox.idle.length} 件`),
     inbox.idle.length ? el('ul', {}, ...inbox.idle.map((d) => {
       const p = projects.get(d.project);
@@ -1489,7 +1555,7 @@ function render({ branch, tasks, pcs, inbox, projects, roster, archivedCount, ag
         el('span', { class: 'sub' }, `（${d.stage === 'implement' ? '実装まで' : '提案だけ'}・${d.interval || '毎日'}・最終実施 ${d.last || 'なし'}）`));
     })) : el('p', { class: 'note' }, 'ありません'),
     files.inbox ? el('p', {}, link(blobUrl(branch, files.inbox), 'inbox.md を GitHub で開く')) : null,
-  );
+  ].filter(Boolean));
   $('main').hidden = false;
 }
 
@@ -2209,7 +2275,7 @@ function drawOpenPrs(box, tasks, projects) {
       const from = r.source === 'pc' ? `${r.agentId || 'PC'} の記録（${ageText(r.checkedAt) || '時刻不明'}）` : r.source === 'task' ? 'タスクの記載（状態は未確認）' : '';
       return el('tr', {},
         el('td', {}, link(`https://${r.host}/${r.full}`, r.full), el('div', { class: 'sub' }, r.projects.length ? r.projects.join('・') : '案件の表に無い')),
-        el('td', {}, link(r.url, `${github ? '#' : '!'}${r.number} ${r.title}`), r.draft ? el('span', { class: 'badge st-draft' }, '下書き') : null, from ? el('div', { class: 'sub' }, from) : null),
+        el('td', { class: 'pr-title-cell' }, el('div', { class: 'clamp', title: r.title }, link(r.url, `${github ? '#' : '!'}${r.number} ${r.title}`)), r.draft ? el('span', { class: 'badge st-draft' }, '下書き') : null, from ? el('div', { class: 'sub' }, from) : null),
         el('td', {}, r.author ? link(/^[A-Za-z0-9._-]+$/.test(r.author) ? `https://${r.host}/${r.author}` : '', r.author) : ''),
         el('td', { class: 'sub' }, r.base || r.head ? `${r.base || '?'} ← ${r.head || '?'}` : ''),
         el('td', {}, ageText(r.updatedAt)),
@@ -2220,7 +2286,8 @@ function drawOpenPrs(box, tasks, projects) {
     })))) : el('p', { class: 'note' }, '開いている PR / MR はありません');
   const note = unread.length ? el('p', { class: 'sub warn-text' }, `読めないリポジトリ（ここに PR / MR があっても出ません）: ${unread.map((r) => `${r.full}${r.status ? `（${r.status}）` : ''}`).join('、')}。GitLab と、トークンの対象外のリポジトリは、PC の見回りの記録（state/prs/）が届くと出ます`) : null;
   const searchNote = openPrsCache.searchFailed.length ? el('p', { class: 'sub warn-text' }, `作成者での検索に失敗しました（${openPrsCache.searchFailed.join('、')}）。案件の表・タスクに無いリポジトリの PR は、出ていないことがあります`) : null;
-  box.replaceChildren(...[head, pushNote, table, note, searchNote].filter(Boolean));
+  const more = rows.length ? foldExtra('prs', [...table.querySelectorAll('tbody tr')], PR_LIMIT) : null;
+  box.replaceChildren(...[head, pushNote, table, more, note, searchNote].filter(Boolean));
 }
 
 function editButton(t) {
@@ -2301,12 +2368,15 @@ function mergedTaskList({ tasks, branch }) {
     rows.get(key).labels.push(p.label);
   }
   if (!rows.size) return null;
-  return el('div', {}, el('h3', {}, 'マージしたあとのタスク'), el('ul', { class: 'merged-tasks' }, ...[...rows.values()].map(({ t, id, labels }) => {
+  const items = [...rows.values()].map(({ t, id, labels }) => {
     // 一覧（tasks/）に無いものは、完了して archive/ に移ったもの
     const s = t ? afterMergeStatus(taskPhase(t, running)) : id ? afterMergeStatus('done') : { label: 'マージ済み', note: '関係するタスクはありません', action: false };
     return el('li', { class: s.action ? 'action' : '' }, el('strong', {}, s.label), ' ', t ? link(blobUrl(branch, t.path), t.title || t.id) : id || '',
       labels.length ? el('span', { class: 'sub' }, `（${labels.join('、')}）`) : null, el('span', { class: 'sub' }, ` ${s.note}`));
-  })));
+  });
+  // 利用者の対応が要るものは、後ろでも出す
+  const more = foldExtra('merged', items, LIST_LIMIT, (i) => items[i].classList.contains('action'));
+  return el('div', {}, el('h3', {}, 'マージしたあとのタスク'), el('ul', { class: 'merged-tasks' }, ...items), more);
 }
 function renderMergeFlow({ tasks, projects, branch }) {
   const box = $('mergeFlow');
@@ -2347,7 +2417,7 @@ function renderMergeFlow({ tasks, projects, branch }) {
   const t = cur.task;
   const head = el('div', { class: 'flow-head' },
     el('div', {}, el('strong', {}, link(cur.url, cur.label)), ' ', el('span', { class: 'sub' }, `（${queue.indexOf(cur) + 1} / ${queue.length} 件目）`)),
-    el('div', { class: 'sub' }, el('span', { class: 'pr-' + t.priority }, PRIORITY_JA[t.priority] || t.priority), '・', t.project, '・', link(blobUrl(branch, t.path), t.title || t.id)));
+    el('div', { class: 'sub clamp', title: t.title || t.id }, el('span', { class: 'pr-' + t.priority }, PRIORITY_JA[t.priority] || t.priority), '・', t.project, '・', link(blobUrl(branch, t.path), t.title || t.id)));
   const body = el('div', { class: 'flow-body' });
   const skip = el('button', { type: 'button', class: 'mini' }, 'スキップ');
   skip.disabled = queue.length < 2;
@@ -2389,13 +2459,15 @@ function renderMergeFlow({ tasks, projects, branch }) {
     body.append(el('p', {}, 'マージの画面で方法を選んで「マージする」を押します。マージすると、ここに次の手順が出ます（タスクのログにも残します）'),
       el('div', { class: 'ops' }, go, back, skip));
   }
-  const list = el('ol', { class: 'flow-queue' }, ...queue.map((q, i) => {
+  const queued = queue.map((q, i) => {
     const qp = prog[q.url] || {};
     const b = el('button', { type: 'button', class: 'mini' + (q === cur ? ' primary' : '') }, `${i + 1}. ${q.label}`);
     b.addEventListener('click', () => { flowSelected = q.url; rerender(); });
     return el('li', {}, b, ' ', el('span', { class: 'sub' }, `${MERGE_STEPS[mergeStep(qp)]}・${q.task.project}・${PRIORITY_JA[q.task.priority] || q.task.priority}`));
-  }));
-  box.replaceChildren(...[steps, head, body, el('h3', {}, '順番待ち（優先度 → 順 → 古い順）'), list, mergedList].filter(Boolean));
+  });
+  const more = foldExtra('queue', queued, LIST_LIMIT, (i) => queue[i] === cur);   // いま進めている PR は出したままにする
+  const list = el('ol', { class: 'flow-queue' }, ...queued);
+  box.replaceChildren(...[steps, head, body, el('h3', {}, '順番待ち（優先度 → 順 → 古い順）'), list, more, mergedList].filter(Boolean));
 }
 
 // 利用者の番の待ち時間（長い順に 10 件）。7 日以上は警告の色
