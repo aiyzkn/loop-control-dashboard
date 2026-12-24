@@ -290,6 +290,8 @@ ul.prs button.mini { margin-left: 4px; }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; position: relative; }
 .theme-pick { color: var(--muted); font-size: 13px; }
 .theme-pick select, .auto-reload select { padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); }
+/* 長くスクロールしても「×」を押せるように、上に固定する */
+.token-head { position: sticky; top: -12px; z-index: 1; display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: -12px -12px 8px; padding: 8px 12px; background: var(--bg); border-bottom: 1px solid var(--line); }
 .token-box > summary { list-style: none; padding: 6px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); cursor: pointer; }
 .token-box > summary::-webkit-details-marker { display: none; }
 .token-box > summary::after { content: " ▾"; }
@@ -304,7 +306,7 @@ details.fold > summary h2 { display: inline; margin: 0; }
 .board-tools label { color: var(--muted); }
 @media (max-width: 600px) {
   .topbar-row { align-items: flex-start; }
-  .token-panel { position: fixed; left: 16px; right: 16px; top: 96px; width: auto; }
+  .token-panel { position: fixed; left: 16px; right: 16px; top: 96px; width: auto; max-height: calc(100dvh - 112px); }
 }
 
 /* ---- ビジュアル（カード・マトリックス・ツリーマップ） ---- */

@@ -2502,6 +2502,10 @@ function setupAutoReload() {
 function init() {
   $('repoName').replaceChildren(link(`https://github.com/${CONFIG.owner}/${CONFIG.repo}`, `${CONFIG.owner}/${CONFIG.repo}`));
   $('orgName').replaceChildren(link(`https://github.com/${CONFIG.org}`, CONFIG.org));
+  // トークンの画面は「×」か Esc で閉じる（入力した文字は残る）。狭い画面では見出しの「トークン」が隠れて閉じられないため
+  const closeToken = () => { $('tokenBox').open = false; $('tokenBox').querySelector('summary').focus(); };
+  $('tokenClose').addEventListener('click', closeToken);
+  $('tokenBox').addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && $('tokenBox').open) { ev.preventDefault(); closeToken(); } });
   const form = $('tokenForm');
   form.addEventListener('submit', (ev) => {
     ev.preventDefault();
