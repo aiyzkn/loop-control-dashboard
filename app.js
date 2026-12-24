@@ -3,6 +3,7 @@
 // トークンに書き込みの権限があれば、タスクの書き換え・並べ替え・依頼の登録を、確認の画面（差分）のあと 1 回 = 1 コミットで書く。
 // このページ（公開）には、データを置かない。読めるかどうかは、トークンの権限（非公開の loop-control を読めるか）で決まる。
 // 表示はすべて textContent と、組み立てた href（github.com / gitlab.com と、このリポジトリの blob だけ）で入れる。
+import { doneTime, filterDone, groupByDay, blobsQuery, blobsResult } from './done.js';
 import {
   parseTask, sortTasks, parseInbox, pickFiles, ageText, isOrgMember,
   parseProject, parseRoster, findPullRequests, taskSignal, pcSignal, overallSignal,
@@ -21,7 +22,6 @@ import { addReposFromUrls, parsePcPrs, openPrRows, authorPrsUrl } from './prs.js
 import { qrMatrix, qrPath } from './qr.js';
 import { OPEN_STATUSES, projectSummary, matrix, shade, squarify, dayWindow, ganttRows, createdSeries, ribbonLayout, cumulative,
   calendarDays, sumDays, gridCells, timeTicks, limitRows, usageWindows, nightSpans, SUN_PLACE } from './viz.js';
-import { doneTime, filterDone, groupByDay, blobsQuery, blobsResult } from './done.js';
 import { TASK_STAGES, stageHint, taskStage, mergeQueue, MERGE_STEPS, mergeStep, currentItem, userWaits } from './flow.js';
 
 const CONFIG = {
