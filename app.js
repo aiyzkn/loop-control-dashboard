@@ -21,7 +21,7 @@ import { addReposFromUrls, parsePcPrs, openPrRows, authorPrsUrl } from './prs.js
 import { qrMatrix, qrPath } from './qr.js';
 import { OPEN_STATUSES, projectSummary, matrix, shade, squarify, dayWindow, ganttRows, createdSeries, ribbonLayout, cumulative,
   calendarDays, sumDays, gridCells, timeTicks, limitRows, usageWindows, nightSpans, SUN_PLACE } from './viz.js';
-import { TASK_STAGES, stageHint, taskStage, mergeQueue, MERGE_STEPS, mergeStep, currentItem, userWaits } from './flow.js';
+import { TASK_STAGES, stageHint, taskStage, mergeQueue, MERGE_STEPS, mergeStep, currentItem, userWaits, afterMergeGuide, afterMergeStatus } from './flow.js';
 
 const CONFIG = {
   org: 'aiyzkn',                 // 所属を確認する組織
@@ -2157,7 +2157,8 @@ function stageBar(t, hasPr) {
     }, name)));
 }
 
-// このタブで進めたマージの流れ（PR の URL → { reviewed, approved, merged, label, mergedAt }）。タブを閉じると消える
+// このタブで進めたマージの流れ（PR の URL → { reviewed, approved, merged, label, mergedAt, taskId, logged, after }）。タブを閉じると消える。
+// after = マージのあとの案内（「次へ」の段）を、まだ見せている
 const FLOW_KEY = 'loop-control-dashboard.mergeflow';
 function flowProgress() { try { return JSON.parse(sessionStorage.getItem(FLOW_KEY) || '{}') || {}; } catch { return {}; } }
 function setFlowProgress(url, patch) {
@@ -2187,18 +2188,68 @@ async function readPullVerdict(x) {
 }
 
 // マージの流れ: マージ待ち（review）のタスクの PR を、案件を横断して優先度の順に並べ、1 件ずつ レビュー → 承認 → マージ → 次へ と進める。
-// マージは openMerge（方法を選んで確認する画面）で行う。マージすると、その PR は順番待ちから外れ、次の PR に進む
+// マージは openMerge（方法を選んで確認する画面）で行う。マージすると「次へ」の段で、利用者が次にすることと Claude が自動ですることを見せ、
+// 利用者がボタンを押してから次の PR に進む（20261224-dashboard-after-merge-guide）
+const flowPrsOf = (projects) => (t) => findPullRequests(t.refsText, (projects.get(t.project) || {}).repos || []).filter((x) => parsePrUrl(x.url));
+function flowQueue({ tasks, projects }) {
+  const states = new Map([...prStateCache].filter(([, v]) => typeof v === 'string'));
+  const keep = new Set(Object.values(flowProgress()).filter((p) => p.merged && p.taskId).map((p) => p.taskId));
+  return mergeQueue(tasks, flowPrsOf(projects), states, keep);
+}
+const clearAfterMerge = () => { for (const [u, p] of Object.entries(flowProgress())) if (p.after) setFlowProgress(u, { after: false }); };
+// 案内の 2 行（マージの画面と「次へ」の段で同じものを出す）
+function afterMergeLines(p, queue) {
+  const siblings = p.taskId ? queue.filter((q) => q.task.id === p.taskId).map((q) => q.label) : [];
+  const g = afterMergeGuide({ logged: p.logged, siblings, rest: queue.length });
+  return { g, siblings, node: el('dl', { class: 'after-merge' }, el('dt', {}, 'あなたの操作'), el('dd', {}, el('strong', {}, g.yours)), el('dt', {}, 'Claude が自動で行うこと'), el('dd', {}, g.claude)) };
+}
+// マージしたあとのタスクの一覧（このタブでマージしたものと、GitHub の画面などでマージされて Claude の確認を待つもの）
+function mergedTaskList({ tasks, branch }) {
+  const running = runningTaskIds(view ? view.pcs : []);
+  const rows = new Map();
+  for (const t of tasks) if (taskPhase(t, running) === 'merged') rows.set(t.id, { t, labels: [] });
+  for (const p of Object.values(flowProgress())) {
+    if (!p.merged) continue;
+    const key = p.taskId || p.label;
+    if (!rows.has(key)) rows.set(key, { t: tasks.find((t) => t.id === p.taskId), id: p.taskId, labels: [] });
+    rows.get(key).labels.push(p.label);
+  }
+  if (!rows.size) return null;
+  return el('div', {}, el('h3', {}, 'マージしたあとのタスク'), el('ul', { class: 'merged-tasks' }, ...[...rows.values()].map(({ t, id, labels }) => {
+    // 一覧（tasks/）に無いものは、完了して archive/ に移ったもの
+    const s = t ? afterMergeStatus(taskPhase(t, running)) : id ? afterMergeStatus('done') : { label: 'マージ済み', note: '関係するタスクはありません', action: false };
+    return el('li', { class: s.action ? 'action' : '' }, el('strong', {}, s.label), ' ', t ? link(blobUrl(branch, t.path), t.title || t.id) : id || '',
+      labels.length ? el('span', { class: 'sub' }, `（${labels.join('、')}）`) : null, el('span', { class: 'sub' }, ` ${s.note}`));
+  })));
+}
 function renderMergeFlow({ tasks, projects, branch }) {
   const box = $('mergeFlow');
   if (!box || !tasks || !ctx) return;
-  const prsOf = (t) => findPullRequests(t.refsText, (projects.get(t.project) || {}).repos || []).filter((x) => parsePrUrl(x.url));
-  const states = new Map([...prStateCache].filter(([, v]) => typeof v === 'string'));
-  const queue = mergeQueue(tasks, prsOf, states);
+  const queue = flowQueue({ tasks, projects });
   const prog = flowProgress();
-  const mergedHere = Object.values(prog).filter((p) => p.merged);
-  const doneNote = mergedHere.length ? el('p', { class: 'sub' }, `このタブでマージした PR: ${mergedHere.map((p) => p.label || '').filter(Boolean).join('、')}（${mergedHere.length} 件）`) : null;
+  const mergedList = mergedTaskList({ tasks, branch });
+  const after = Object.values(prog).filter((p) => p.merged && p.after).sort((a, b) => String(b.mergedAt || '').localeCompare(String(a.mergedAt || '')))[0];
+  if (after) {
+    const { g, siblings, node } = afterMergeLines(after, queue);
+    const go = el('button', { type: 'button', class: 'primary' }, g.finished ? '案内を閉じる' : siblings.length ? '同じタスクの次の PR へ' : '次の PR へ');
+    go.addEventListener('click', () => {
+      const next = queue.find((q) => q.task.id === after.taskId) || queue[0];
+      clearAfterMerge();
+      flowSelected = next ? next.url : '';
+      if (view) renderMergeFlow(view);
+    });
+    const t = tasks.find((x) => x.id === after.taskId);
+    // 自動起動を待たずに続きを頼む（既存の「このタスクを実行」と同じ依頼）。同じタスクの PR が残っている間は出さない
+    const kick = t && t.claimedBy && ctx.canWrite && !siblings.length && after.logged === 'ok' ? el('button', { type: 'button' }, 'Claude に続きをすぐ頼む') : null;
+    if (kick) kick.addEventListener('click', () => requestKick(t.claimedBy, t.id));
+    box.replaceChildren(...[
+      el('ol', { class: 'flowbar big-flow', 'aria-label': `マージの流れ: ${MERGE_STEPS[3]}` }, ...MERGE_STEPS.map((name, i) => el('li', { class: i < 3 ? 'done' : 'current' }, `${i + 1}. ${name}`))),
+      el('div', { class: 'flow-body', role: 'status' }, el('p', {}, el('strong', {}, `${after.label} をマージしました`)), node, el('div', { class: 'ops' }, go, kick)),
+      mergedList].filter(Boolean));
+    return;
+  }
   if (!queue.length) {
-    box.replaceChildren(...[el('p', { class: 'note' }, 'マージ待ちの PR はありません。マージ待ち（review）のタスクの成果物・現在地に書かれた GitHub の PR を、案件を横断して優先度の順に 1 件ずつ並べます'), doneNote].filter(Boolean));
+    box.replaceChildren(...[el('p', { class: 'note' }, 'マージ待ちの PR はありません。マージ待ち（review）のタスクの成果物・現在地に書かれた GitHub の PR を、案件を横断して優先度の順に 1 件ずつ並べます'), mergedList].filter(Boolean));
     return;
   }
   const cur = currentItem(queue, flowSelected);
@@ -2235,7 +2286,7 @@ function renderMergeFlow({ tasks, projects, branch }) {
     body.append(el('p', {}, '検査の結果・マージできるか・書き込みの権限を読みます。問題が無ければ「承認する」でマージの段に進みます'));
     if (v && v.error) body.append(el('p', { class: 'status error' }, v.error));
     else if (v) {
-      if (v.info && v.info.merged) { prStateCache.set(cur.url, 'merged'); setFlowProgress(cur.url, { merged: true, label: cur.label }); queueMicrotask(rerender); }
+      if (v.info && v.info.merged) { prStateCache.set(cur.url, 'merged'); setFlowProgress(cur.url, { merged: true, label: cur.label, mergedAt: new Date().toISOString(), taskId: t.id, logged: 'unlogged', after: true }); queueMicrotask(rerender); }
       const CHECK_JA = { success: '成功', failure: '失敗あり', pending: '終わっていない', none: '検査なし（または読めない）' };
       body.append(el('p', { class: 'sub' }, `検査: ${v.checks ? CHECK_JA[v.checks.state] : CHECK_JA.none}・マージできるか: ${v.info.mergeable === true ? 'できる' : v.info.mergeable === false ? 'できない' : '計算中'}（${v.info.mergeable_state || '?'}）`),
         el('p', { class: 'status' + (v.verdict.ok ? ' ok' : ' error') }, v.verdict.ok ? 'マージできます' : v.verdict.reasons.join(' / ')));
@@ -2249,7 +2300,7 @@ function renderMergeFlow({ tasks, projects, branch }) {
     go.addEventListener('click', () => openMerge(t, cur));
     const back = el('button', { type: 'button', class: 'mini' }, '承認に戻る');
     back.addEventListener('click', () => { setFlowProgress(cur.url, { approved: false }); rerender(); });
-    body.append(el('p', {}, 'マージの画面で方法を選んで「マージする」を押します。マージすると、この流れは次の PR に進みます（タスクのログにも残します）'),
+    body.append(el('p', {}, 'マージの画面で方法を選んで「マージする」を押します。マージすると、ここに次の手順が出ます（タスクのログにも残します）'),
       el('div', { class: 'ops' }, go, back, skip));
   }
   const list = el('ol', { class: 'flow-queue' }, ...queue.map((q, i) => {
@@ -2258,7 +2309,7 @@ function renderMergeFlow({ tasks, projects, branch }) {
     b.addEventListener('click', () => { flowSelected = q.url; rerender(); });
     return el('li', {}, b, ' ', el('span', { class: 'sub' }, `${MERGE_STEPS[mergeStep(qp)]}・${q.task.project}・${PRIORITY_JA[q.task.priority] || q.task.priority}`));
   }));
-  box.replaceChildren(...[steps, head, body, el('h3', {}, '順番待ち（優先度 → 順 → 古い順）'), list, doneNote].filter(Boolean));
+  box.replaceChildren(...[steps, head, body, el('h3', {}, '順番待ち（優先度 → 順 → 古い順）'), list, mergedList].filter(Boolean));
 }
 
 // 利用者の番の待ち時間（長い順に 10 件）。7 日以上は警告の色
@@ -2410,21 +2461,31 @@ async function openMerge(t, x) {
     }
     // タスクのログに残す（書き込みの権限があるときだけ）
     let logNote = '';
+    let logged = t ? 'unlogged' : 'notask';
     if (!t) logNote = '関係するタスクが無いので、タスクのログには書いていません';
     else if (ctx.canWrite) {
       const before = ctx.texts.get(t.path);
       // 利用者の番（マージ待ち・判断待ち）なら、作業中（doing）に戻す。残りの PR の確かめと完了はエージェントが行う
       const after = applyTaskEdits(before, { log: `PR ${x.url} をマージ（${method.value}、${String(merged.sha || '').slice(0, 7)}${login === ctx.login ? '' : `、${login} のアカウント`}）`, handBack: true }, { who: WHO() }).text;
-      try { await commitChanges([{ path: t.path, content: after }], commitMessage(ctx.login, 'PR のマージを記録', [t.id])); logNote = 'タスクのログに記録しました'; }
-      catch (e) { logNote = `タスクのログには書けませんでした（${e.message}）。手で記録してください`; }
+      try { await commitChanges([{ path: t.path, content: after }], commitMessage(ctx.login, 'PR のマージを記録', [t.id])); logNote = 'タスクのログに記録しました'; logged = 'ok'; }
+      catch (e) { logNote = `タスクのログには書けませんでした（${e.message}）`; }
     } else logNote = '書き込みの権限が無いので、タスクのログには書いていません';
     busy = false; cancel.disabled = false;
     prStateCache.set(x.url, 'merged');
-    setFlowProgress(x.url, { merged: true, label: x.label, mergedAt: new Date().toISOString() });
+    clearAfterMerge();
+    setFlowProgress(x.url, { merged: true, label: x.label, mergedAt: new Date().toISOString(), taskId: t ? t.id : '', logged, after: true });
     msg.className = 'status ok';
     msg.textContent = `マージしました（${String(merged.sha || '').slice(0, 7)}）。${logNote}`;
     go.remove();
     method.remove();
+    // 次の手順を、この画面にも出す。閉じると「マージの流れ」の「次へ」の段に移る
+    if (view) dlg.querySelector('.dlg-body').replaceChildren(afterMergeLines(flowProgress()[x.url] || { label: x.label, taskId: t ? t.id : '', logged }, flowQueue(view)).node);
+    cancel.textContent = '閉じて次の手順へ';
+    cancel.classList.add('primary');
+    cancel.addEventListener('click', () => {
+      const fold = document.querySelector('details[data-fold="flow"]');
+      if (fold) { fold.open = true; fold.scrollIntoView({ block: 'start' }); }
+    });
     openPrsCache = null;   // 未マージの PR の一覧も読み直す
     load(ctx.token).catch(showError);
   });
