@@ -542,6 +542,20 @@ details[data-fold="flow"] { scroll-margin-top: 150px; }
 #tasks .task-cell { min-width: 22em; }
 #tasks td { padding-top: .35em; padding-bottom: .35em; }
 
+/* 長い一覧・長い文で画面が伸びないようにする（20261224-loopkit-long-content-ui） */
+.clamp3, .clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.clamp3 { -webkit-line-clamp: 3; line-clamp: 3; }
+.more-btn { margin-top: 6px; }
+.col-list.capped { max-height: 30em; overflow-y: auto; padding: 2px; }
+.col-list.capped > .task-card { flex: none; }
+#pcs td.reason-cell { min-width: 18em; max-width: 26em; }
+#pcs td.kick-cell { min-width: 14em; max-width: 20em; }
+table.open-prs { min-width: 860px; }
+table.open-prs td.pr-title-cell { min-width: 18em; max-width: 30em; }
+#tasks .pr-actions { flex-wrap: nowrap; }
+.inbox-items li { overflow-wrap: anywhere; }
+.flow-queue li[hidden], .merged-tasks li[hidden] { display: none; }
+
 /* エージェントの一時停止（state/pause.json） */
 .pause-bar { margin: 0 0 12px; padding: 8px 12px; border: 1px solid var(--line, #ccc); border-radius: 6px; }
 .pause-bar.active { border-color: #b26a00; background: rgba(255, 170, 0, 0.12); }
