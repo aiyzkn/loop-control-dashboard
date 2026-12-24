@@ -25,24 +25,16 @@
           <div class="token-panel auth">
             <div class="token-head"><strong>トークン</strong><button type="button" id="tokenClose" class="dlg-close" title="閉じる（Esc）" aria-label="トークンの画面を閉じる">×</button></div>
             <form id="tokenForm" autocomplete="off">
-              <label for="token">GitHub の fine-grained の個人用トークン</label>
-              <input id="token" type="password" placeholder="github_pat_…" spellcheck="false">
-              <label class="check"><input id="remember" type="checkbox"> このブラウザに保存する（共有の PC では使わない）</label>
-              <button type="submit">表示</button>
-              <button type="button" id="forget">トークンを削除</button>
+              <p class="note">GitHub の fine-grained の個人用トークン。1 本目（主）で指令リポジトリを読み書きします。2 本目からは、主のアカウントが読めない・書き込めないリポジトリの PR の読み取りとマージだけに使います（任意）。</p>
+              <ul id="tokenList" class="token-list"></ul>
+              <p><button type="button" id="tokenAdd" class="mini">＋ トークンの欄を追加</button></p>
+              <button type="submit" class="primary">適用（このブラウザに保存して表示）</button>
+              <button type="button" id="forget">保存したトークンをすべて削除</button>
+              <p class="note">「適用」すると、トークンはこのブラウザ（localStorage）に残ります。共有の PC では、使い終わったら「保存したトークンをすべて削除」を押してください。</p>
             </form>
             <details class="howto">
-              <summary>別アカウントのトークン（任意）</summary>
-              <p class="note">上のトークンのアカウントが書き込めないリポジトリの PR を、この画面から別のアカウントでマージするためのトークンです。PR の読み取りとマージだけに使い、指令リポジトリには使いません。</p>
-              <form id="altForm" autocomplete="off">
-                <label for="altToken">別アカウントの fine-grained の個人用トークン</label>
-                <input id="altToken" type="password" placeholder="github_pat_…" spellcheck="false">
-                <label class="check"><input id="altRemember" type="checkbox"> このブラウザに保存する（共有の PC では使わない）</label>
-                <button type="submit">使う</button>
-                <button type="button" id="altForget">このトークンを削除</button>
-                <p id="altStatus" class="sub" role="status">入れていません</p>
-              </form>
-              <p class="note">作り方: そのアカウントで GitHub にサインインし、Resource owner にそのアカウント（例: <code>yzkn</code>）、Repository access にマージしたいリポジトリ、権限に <strong>Contents: Read and write</strong>・<strong>Pull requests: Read and write</strong>・<strong>Commit statuses: Read-only</strong> を選びます。上の「トークンを削除」を押すと、このトークンも消えます。</p>
+              <summary>2 本目からのトークンの作り方</summary>
+              <p class="note">そのアカウントで GitHub にサインインし、Resource owner にそのアカウント（例: <code>yzkn</code>）、Repository access にマージしたいリポジトリ、権限に <strong>Contents: Read and write</strong>・<strong>Pull requests: Read and write</strong>・<strong>Commit statuses: Read-only</strong> を選びます。</p>
             </details>
             <details class="howto">
               <summary>トークンの作り方</summary>
@@ -64,7 +56,7 @@
                 <li>有効期限は短めにする。組織の設定で承認が要る場合は、管理者の承認を待つ</li>
               </ol>
               <p class="note">見るだけの端末・人には、Contents を <strong>Read-only</strong> にし、Pull requests を付けないトークンを使ってください（「送信」「マージする」は 403 で断られます）。</p>
-              <p class="note">トークンは、このブラウザの中（既定はタブを閉じるまで）にだけ置き、<code>api.github.com</code> にだけ送ります。書き込みは、確認の画面で「送信」「マージする」を押したときだけです。書き込みのできるトークンなので、「このブラウザに保存する」は自分専用の端末だけで使ってください。</p>
+              <p class="note">トークンは、このブラウザの中にだけ置き、<code>api.github.com</code> にだけ送ります。書き込みは、確認の画面で「送信」「マージする」を押したときだけです。書き込みのできるトークンなので、自分専用の端末で使ってください。</p>
             </details>
           </div>
         </details>
