@@ -504,6 +504,14 @@ div.ops { display: flex; flex-wrap: wrap; gap: 4px; }
 .flow-body { margin: 4px 0 8px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
 .flow-body p { margin: 4px 0; }
 .flow-queue { margin: 4px 0; padding-left: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
+/* 上に固定したヘッダーに隠れないように */
+details[data-fold="flow"] { scroll-margin-top: 150px; }
+.after-merge { margin: 6px 0; display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 12px; }
+.after-merge dt { color: var(--muted); }
+.after-merge dd { margin: 0; }
+.merged-tasks { margin: 4px 0; padding-left: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
+.merged-tasks li.action strong { color: var(--warn); }
+@media (max-width: 640px) { .after-merge { grid-template-columns: minmax(0, 1fr); gap: 2px; } .after-merge dd { margin-bottom: 6px; } }
 .wait-bars { display: flex; flex-direction: column; gap: 4px; }
 .wait-row { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 2fr) auto; gap: 8px; align-items: center; font-size: 12px; }
 .wait-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

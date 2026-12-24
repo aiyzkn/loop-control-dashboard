@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { taskStage, mergeQueue, mergeStep, currentItem, userWaits, TASK_STAGES, MERGE_STEPS } from '../flow.js';
+import { taskStage, mergeQueue, mergeStep, currentItem, userWaits, afterMergeGuide, afterMergeStatus, TASK_STAGES, MERGE_STEPS } from '../flow.js';
 
 const T = (o) => ({ status: 'doing', priority: 'normal', order: null, created: '2026-12-01T00:00:00+09:00', ...o });
 
@@ -56,4 +56,34 @@ test('userWaits: 利用者の番だけを、待ちの長い順に', () => {
   ], now);
   assert.deepEqual(rows.map((x) => x.task.id), ['r', 'w']);
   assert.equal(Math.round(rows[0].days), 5);
+});
+
+test('mergeQueue: このタブでマージして doing に戻ったタスクは、開いている PR が残っていれば順番待ちに残す', () => {
+  const a = T({ id: 'a', status: 'doing' });
+  const b = T({ id: 'b', status: 'doing' });
+  const prs = { a: [{ url: 'u/1', label: '#1' }, { url: 'u/2', label: '#2' }, { url: 'u/3', label: '#3' }], b: [{ url: 'u/4', label: '#4' }] };
+  const states = new Map([['u/1', 'merged'], ['u/2', 'open'], ['u/4', 'open']]);
+  assert.deepEqual(mergeQueue([a, b], (t) => prs[t.id], states, new Set(['a'])).map((x) => x.label), ['#2']);
+  assert.deepEqual(mergeQueue([a, b], (t) => prs[t.id], states), []);
+});
+
+test('afterMergeGuide: 利用者の操作と Claude の動き', () => {
+  const all = afterMergeGuide({ logged: 'ok', siblings: [], rest: 0 });
+  assert.equal(all.finished, true);
+  assert.match(all.yours, /閉じてかまいません/);
+  assert.match(all.claude, /「作業中」に戻しました/);
+  const next = afterMergeGuide({ logged: 'ok', siblings: [], rest: 2 });
+  assert.equal(next.finished, false);
+  assert.match(next.yours, /あと 2 件/);
+  const sib = afterMergeGuide({ logged: 'ok', siblings: ['app#2'], rest: 3 });
+  assert.match(sib.yours, /同じタスクの PR があと 1 件あります（app#2）/);
+  assert.match(sib.claude, /残りの PR もマージされたら/);
+  assert.match(afterMergeGuide({ logged: 'unlogged' }).claude, /見回りが 10 分ほどで/);
+  assert.match(afterMergeGuide({ logged: 'notask' }).claude, /作業はありません/);
+});
+
+test('afterMergeStatus: 操作が要るのは判断待ちと停止だけ', () => {
+  for (const p of ['merged', 'confirm', 'doing', 'running', 'done', 'archived', 'review', 'dropped']) assert.equal(afterMergeStatus(p).action, false, p);
+  for (const p of ['wait-answer', 'wait-command', 'blocked']) assert.equal(afterMergeStatus(p).action, true, p);
+  assert.equal(afterMergeStatus('done').label, '完了');
 });
