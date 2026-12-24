@@ -8,8 +8,9 @@ import {
   parseProject, parseRoster, findPullRequests, taskSignal, pcSignal, overallSignal,
   countByProject, countByDay, doneRatio, absText, usageView, nextResume, sleepView, sleepStateView, nextWakeView,
   taskPhase, runningTaskIds, PHASE_JA, PHASE_TURN, questionState, autoReloadHold, AUTO_RELOAD_MINUTES, reviewPrItems, prMergeOrder, prsFinished, compactPrs,
-  DEP_JA, parseDepends, dependsText, dependencyState, dependencyIndex, dependents, dependencyCycles, parsePause, parseBoost,
+  DEP_JA, parseDepends, dependsText, dependencyState, dependencyIndex, dependents, dependencyCycles, parsePause,
 } from './parse.js';
+import { parseBoost } from './parse.js';
 import {
   PRIORITIES, STATUSES, STAGES, staleChanges, kickRequestPath, kickRequest, applyTaskEdits, rebaseTaskEdits, flagFront, planReorder, priorityColumns, lineDiff, commitMessage, isoLocal,
   MERGE_METHODS, parsePrUrl, summarizeChecks, mergeVerdict, githubRepos, taskForPr,
@@ -553,12 +554,12 @@ function openPeriodDialog(kind, before) {
       });
   });
   dlg.replaceChildren(el('div', { class: 'dlg-head' }, el('h2', {}, K.title), closeX(dlg)),
-    el('div', { class: 'dlg-body' },
+    el('div', { class: 'dlg-body period-form' },
       el('p', { class: 'note' }, K.effect),
       sessions ? el('label', {}, '同時に動かすセッション（PC ごと） ', sessions) : null,
       el('label', { class: 'check' }, byDays, ' いまから ', days, ' 日'),
       el('label', { class: 'check' }, byDate, ' ', date, ' の終わりまで'),
-      el('label', {}, '理由', reason)),
+      el('label', {}, '理由 ', reason)),
     msg, el('div', { class: 'dlg-actions' }, cancel, next));
   if (!dlg.open) dlg.showModal();
 }
