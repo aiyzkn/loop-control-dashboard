@@ -552,7 +552,7 @@ details[data-fold="flow"] { scroll-margin-top: 150px; }
 #pcs td.kick-cell { min-width: 14em; max-width: 20em; }
 table.open-prs { min-width: 860px; }
 table.open-prs td.pr-title-cell { min-width: 18em; max-width: 30em; }
-#tasks .pr-actions { flex-wrap: nowrap; }
+@media (max-width: 600px) { table.open-prs { min-width: 0; } table.open-prs td.pr-title-cell { min-width: 14em; max-width: 14em; } }
 .inbox-items li { overflow-wrap: anywhere; }
 .flow-queue li[hidden], .merged-tasks li[hidden] { display: none; }
 
