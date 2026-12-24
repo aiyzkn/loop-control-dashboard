@@ -756,6 +756,20 @@ export function dependencyCycles(tasks) {
   return cycles;
 }
 
+// 並列数を上げる期間（state/boost.json）の状態。キットの Get-LoopBoost と同じ決まり:
+// until が先の時刻で、sessions が 2 以上の整数のときだけ上げている（4 まで）。期限が空・過ぎた・読めないときは、上げない（一時停止とは逆）
+export function parseBoost(text, now = Date.now()) {
+  let j = null;
+  try { j = JSON.parse(text || 'null'); } catch { j = null; }
+  const s = (k) => (j && typeof j[k] === 'string' ? j[k] : '');
+  const base = { exists: !!text, active: false, expired: false, sessions: 1, until: s('until'), by: s('by'), reason: s('reason'), setAt: s('setAt') };
+  const t = Date.parse(base.until);
+  const n = j && /^\d+$/.test(String(j.sessions)) ? Number(j.sessions) : 0;
+  if (Number.isNaN(t) || !n) return base;
+  if (t <= now) return { ...base, expired: true };
+  return n >= 2 ? { ...base, active: true, sessions: Math.min(n, 4) } : base;
+}
+
 // エージェントの一時停止（state/pause.json）の状態。キットの Get-LoopPause と同じ決まり:
 // until が先の時刻なら止めている。until が過ぎたら止めない（expired）。until が空・読めないときは、解除するまで止める（indefinite）
 export function parsePause(text, now = Date.now()) {
