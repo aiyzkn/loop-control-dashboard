@@ -11,12 +11,13 @@ import {
   taskPhase, runningTaskIds, PHASE_JA, PHASE_TURN, questionState, autoReloadHold, AUTO_RELOAD_MINUTES, reviewPrItems, prMergeOrder, prsFinished, compactPrs, section,
   DEP_JA, parseDepends, dependsText, dependencyState, dependencyIndex, dependents, dependencyCycles, parsePause,
 } from './parse.js';
+import { parseBoost } from './parse.js';
 import {
   PRIORITIES, STATUSES, STAGES, staleChanges, kickRequestPath, kickRequest, applyTaskEdits, rebaseTaskEdits, flagFront, planReorder, priorityColumns, lineDiff, commitMessage, isoLocal,
   MERGE_METHODS, parsePrUrl, summarizeChecks, mergeVerdict, githubRepos, taskForPr,
   normalizeSlug, newTaskId, inboxEntry, appendToInbox, renderTask,
   tasksPathOf, reopenTask, addendumOnly, copyRequest, linkSegments, withPrNotes, mergeReported, changesFromItems,
-  PAUSE_PATH, pauseUntil, pauseFile, bulkItems, commonValue,
+  PAUSE_PATH, pauseUntil, pauseFile, BOOST_PATH, BOOST_SESSIONS, boostFile, bulkItems, commonValue,
 } from './edit.js';
 import { addReposFromUrls, parsePcPrs, openPrRows, authorPrsUrl } from './prs.js';
 import { qrMatrix, qrPath } from './qr.js';
@@ -183,6 +184,8 @@ async function load(token) {
   ]);
   // エージェントの一時停止（state/pause.json。無ければ止めていない）
   const pauseText = entries.some((e) => e.type === 'blob' && e.path === PAUSE_PATH) ? await read(PAUSE_PATH) : '';
+  // 並列数を上げる期間（state/boost.json。無ければふだんの数）
+  const boostText = entries.some((e) => e.type === 'blob' && e.path === BOOST_PATH) ? await read(BOOST_PATH) : '';
   const projects = new Map(files.projects.map((p, i) => { const x = parseProject(p, projectTexts[i]); return [x.id, x]; }));
   const tasks = sortTasks(files.tasks.map((p, i) => parseTask(p, taskTexts[i])));
   const pcs = pcTexts.map((t, i) => { try { return JSON.parse(t); } catch { return { agentId: files.pcs[i], error: '読めない' }; } });
@@ -208,7 +211,7 @@ async function load(token) {
     projectIds: [...projects.keys()].sort(),
   };
   view = {
-    branch, tasks, pcs, inbox, projects, roster, pauseText,
+    branch, tasks, pcs, inbox, projects, roster, pauseText, boostText,
     pcPrs: pcPrTexts.map(parsePcPrs).filter(Boolean),
     archivedCount: files.archived.length,
     agedCount: (files.aged || []).length,
@@ -242,6 +245,7 @@ async function applyLocal(changes, commit) {
   try { now = new Map(((await gh(ctx.token, `${REPO()}/git/trees/${commit.tree}?recursive=1`)).body.tree || []).map((e) => [e.path, e.sha])); } catch { }
   for (const c of changes) {
     if (c.path === PAUSE_PATH) view.pauseText = c.content || '';   // エージェントの一時停止の設定・解除
+    if (c.path === BOOST_PATH) view.boostText = c.content || '';   // 並列数を上げる期間の設定・解除
     if (c.content === null) {
       // 消したファイル（archive/ から tasks/ へ戻したときの、元の archive/ のファイル）
       ctx.blobs.delete(c.path);
@@ -477,39 +481,52 @@ function requestKick(agentId, task = '', { back } = {}) {
   });
 }
 
-// ---- エージェントの一時停止（state/pause.json。キットの pause.ps1 と同じ。20261218-claude-usage-pause） ----
+// ---- 期限つきの設定: エージェントの一時停止（state/pause.json。キットの pause.ps1 と同じ。20261218-claude-usage-pause）と、
+//      並列数を上げる期間（state/boost.json。キットの boost.ps1 と同じ。20261224-boost-parallel-period） ----
 // 止めている間の帯と、設定・解除のボタン。期限までは、キットが Claude を起こす動き（自動起動・即時実行・上限からの再開・クラウドの起票）が止まる
 const PAUSE_EFFECT = '止めている間は、PC の自動起動（ログオン・スリープ解除・一定間隔・週の解除時刻・確認の復帰）、「今すぐ実行」「このタスクを実行」、上限からの自動再開（auto-resume-global）、クラウドの起票・マージ待ちの確認が動きません。いま動いているセッションと、手で開いたセッションは止めません。期限を過ぎると、自動で元に戻ります。PC には、見回り（3 分ごと）で届きます';
-function renderPause(p, text) {
+const BOOST_EFFECT = '上げている間は、同じ PC で同時に動かす Claude のセッションを、ふだんの 1 本から選んだ本数まで増やします。PC の見回りが、およそ 10 分ごとに 1 本ずつ起こします。トークンの消費が増え、使用上限に早く達します。一時停止・上限の解除待ち・緊急と単独のタスクの着手中は増やしません。期限が過ぎると、ふだんの 1 本に戻ります（動いているセッションは止めません）';
+// 期限つきの設定（一時停止・並列数を上げる）の帯を、上から順に並べる。どちらも設定していなければ、ボタンだけを 1 行に並べる
+function renderPeriods({ pauseText, boostText }, now) {
   const box = $('pauseBar');
   if (!box) return;
   const canWrite = ctx && ctx.canWrite;
+  const p = parsePause(pauseText, now), b = parseBoost(boostText, now);
   const when = (iso) => { const t = Date.parse(iso); return Number.isNaN(t) ? iso : new Date(t).toLocaleString(); };
-  if (p.active) {
-    const off = canWrite ? el('button', { type: 'button', class: 'mini primary' }, '一時停止を解除') : null;
-    if (off) off.addEventListener('click', () => clearPause(text));
-    const change = canWrite ? el('button', { type: 'button', class: 'mini' }, '期限を変更') : null;
-    if (change) change.addEventListener('click', () => openPauseDialog(text));
-    box.replaceChildren(el('div', { class: 'pause-bar active', role: 'status' },
-      el('strong', {}, 'エージェントの一時停止中'),
-      el('span', {}, p.indefinite ? '（期限なし。解除するまで）' : `（${when(p.until)} まで）`),
-      p.by ? el('span', { class: 'sub' }, ` ${p.by} が設定`) : null,
-      p.reason ? el('span', { class: 'sub' }, `。理由: ${p.reason}`) : null,
-      el('div', { class: 'sub' }, PAUSE_EFFECT), el('div', { class: 'pause-actions' }, off, change)));
-    box.hidden = false;
-    return;
-  }
-  if (!canWrite) { box.replaceChildren(); box.hidden = true; return; }
-  const on = el('button', { type: 'button', class: 'mini' }, 'エージェントを一時停止…');
-  on.addEventListener('click', () => openPauseDialog(text));
-  box.replaceChildren(el('div', { class: 'pause-bar' }, on,
-    p.expired ? el('span', { class: 'sub' }, ` 前の一時停止（${when(p.until)} まで）は期限切れ`) : el('span', { class: 'sub' }, ' キットの外で Claude を使いたい期間、自動の動きを止めます')));
-  box.hidden = false;
+  const button = (label, fn, cls = 'mini') => { if (!canWrite) return null; const x = el('button', { type: 'button', class: cls }, label); x.addEventListener('click', fn); return x; };
+  const bar = (cls, title, range, x, effect, ...actions) => el('div', { class: `pause-bar ${cls}`, role: 'status' },
+    el('strong', {}, title), el('span', {}, range),
+    x.by ? el('span', { class: 'sub' }, ` ${x.by} が設定`) : null, x.reason ? el('span', { class: 'sub' }, `。理由: ${x.reason}`) : null,
+    el('div', { class: 'sub' }, effect), el('div', { class: 'pause-actions' }, ...actions));
+  const rows = [];
+  if (p.active) rows.push(bar('active', 'エージェントの一時停止中', p.indefinite ? '（期限なし。解除するまで）' : `（${when(p.until)} まで）`, p, PAUSE_EFFECT,
+    button('一時停止を解除', () => clearPeriod('pause', pauseText), 'mini primary'), button('期限を変更', () => openPeriodDialog('pause', pauseText))));
+  if (b.active) rows.push(bar('boost', `並列数を上げています: 同じ PC で ${b.sessions} 本まで`, `（${when(b.until)} まで）`, b, p.active ? '一時停止が優先なので、解除するまで Claude は起きません' : BOOST_EFFECT,
+    button('ふだんの数に戻す', () => clearPeriod('boost', boostText), 'mini primary'), button('本数・期限を変更', () => openPeriodDialog('boost', boostText))));
+  if (canWrite && !(p.active && b.active)) rows.push(el('div', { class: 'pause-bar' }, el('div', { class: 'pause-actions' },
+    p.active ? null : button('エージェントを一時停止…', () => openPeriodDialog('pause', pauseText)),
+    b.active ? null : button('並列数を上げる…', () => openPeriodDialog('boost', boostText))),
+  el('div', { class: 'sub' }, [
+    p.active ? '' : p.expired ? `前の一時停止（${when(p.until)} まで）は期限切れ` : '一時停止: キットの外で Claude を使いたい期間、自動の動きを止めます',
+    b.active ? '' : b.expired ? `前の並列数の設定（${when(b.until)} まで）は期限切れ` : '並列数を上げる: 使用上限に余裕がある期間、同時に動かすセッションを増やして早く進めます'].filter(Boolean).join('。'))));
+  box.replaceChildren(...rows);
+  box.hidden = !rows.length;
 }
 
-// 設定（期限を変えるときも）: 日数か日付と、理由。確認の画面（差分）のあと 1 コミット
-function openPauseDialog(before) {
+// 期限つきの設定の違い。どちらも、期限・理由を選び、確認の画面（差分）のあと 1 コミットで書く
+const PERIODS = {
+  pause: { path: PAUSE_PATH, title: 'エージェントの一時停止', effect: PAUSE_EFFECT, reason: '例 ほかの作業に利用枠を使う（任意）', log: '一時停止', file: pauseFile,
+    clearTitle: 'エージェントの一時停止を解除', clearLog: '一時停止を解除',
+    clearNote: '解除すると、PC は見回り（3 分ごと）で auto-resume-global・週の起動を戻し、次のきっかけ（ログオン・スリープ解除・一定間隔・確認の復帰・「今すぐ実行」）から、ふだんどおり動きます。クラウドの起票も、次の実行から動きます' },
+  boost: { path: BOOST_PATH, title: '並列数を上げる', effect: BOOST_EFFECT, reason: '例 使用上限が 2 倍の期間（任意）', log: '並列数を上げる', file: boostFile,
+    clearTitle: '並列数をふだんの数に戻す', clearLog: '並列数を戻す',
+    clearNote: '戻すと、PC は次の見回り（3 分ごと）から、同じ PC で同時に動かすセッションを 1 本にします。いま動いているセッションは止めません' },
+};
+
+// 設定（期限を変えるときも）: 日数か日付と、理由（並列数は本数も）
+function openPeriodDialog(kind, before) {
   if (!ctx || !ctx.canWrite || busy) return;
+  const K = PERIODS[kind];
   const dlg = $('dialog');
   const days = el('input', { type: 'number', min: '0.5', max: '366', step: '0.5', value: '3', name: 'days' });
   const date = el('input', { type: 'date', name: 'date' });
@@ -517,38 +534,41 @@ function openPauseDialog(before) {
   const byDate = el('input', { type: 'radio', name: 'kind', value: 'date' });
   date.addEventListener('input', () => { byDate.checked = true; });
   days.addEventListener('input', () => { byDays.checked = true; });
-  const reason = el('input', { type: 'text', name: 'reason', maxlength: '200', placeholder: '例 ほかの作業に利用枠を使う（任意）' });
+  const reason = el('input', { type: 'text', name: 'reason', maxlength: '200', placeholder: K.reason });
+  const cur = parseBoost(before);
+  const sessions = kind === 'boost' ? el('select', { name: 'sessions' }, ...BOOST_SESSIONS.map((n) => el('option', { value: String(n) }, `${n} 本`))) : null;
+  if (sessions) sessions.value = String(cur.active ? cur.sessions : BOOST_SESSIONS[0]);
   const msg = el('p', { class: 'status', role: 'status' });
   const next = el('button', { type: 'button', class: 'primary' }, '次へ（差分を表示）');
   const cancel = el('button', { type: 'button' }, 'キャンセル');
   cancel.addEventListener('click', () => dlg.close());
   next.addEventListener('click', () => {
-    let until;
-    try { until = byDate.checked ? pauseUntil({ date: date.value }) : pauseUntil({ days: days.value }); }
-    catch (e) { msg.className = 'status error'; msg.textContent = e.message; return; }
-    const after = pauseFile({ until, by: WHO(), reason: reason.value });
-    confirmAndSend('エージェントの一時停止', [{ path: PAUSE_PATH, before: before || '', after, overwrite: true }],
-      commitMessage(ctx.login, `一時停止 ${until.toLocaleDateString()} ${until.toLocaleTimeString().slice(0, 5)} まで`), {
-        back: () => openPauseDialog(before),
-        note: PAUSE_EFFECT,
+    let until, after;
+    try {
+      until = byDate.checked ? pauseUntil({ date: date.value }) : pauseUntil({ days: days.value });
+      after = K.file({ until, by: WHO(), reason: reason.value, ...(sessions ? { sessions: sessions.value } : {}) });
+    } catch (e) { msg.className = 'status error'; msg.textContent = e.message; return; }
+    confirmAndSend(K.title, [{ path: K.path, before: before || '', after, overwrite: true }],
+      commitMessage(ctx.login, `${K.log}${sessions ? `（${sessions.value} 本）` : ''} ${until.toLocaleDateString()} ${until.toLocaleTimeString().slice(0, 5)} まで`), {
+        back: () => openPeriodDialog(kind, before),
+        note: K.effect,
       });
   });
-  dlg.replaceChildren(el('h2', {}, 'エージェントの一時停止'),
-    el('div', { class: 'dlg-body' },
-      el('p', { class: 'note' }, PAUSE_EFFECT),
+  dlg.replaceChildren(el('div', { class: 'dlg-head' }, el('h2', {}, K.title), closeX(dlg)),
+    el('div', { class: 'dlg-body period-form' },
+      el('p', { class: 'note' }, K.effect),
+      sessions ? el('label', {}, '同時に動かすセッション（PC ごと） ', sessions) : null,
       el('label', { class: 'check' }, byDays, ' いまから ', days, ' 日'),
       el('label', { class: 'check' }, byDate, ' ', date, ' の終わりまで'),
-      el('label', {}, '理由', reason)),
+      el('label', {}, '理由 ', reason)),
     msg, el('div', { class: 'dlg-actions' }, cancel, next));
   if (!dlg.open) dlg.showModal();
 }
 
-function clearPause(before) {
+function clearPeriod(kind, before) {
   if (!ctx || !ctx.canWrite || busy) return;
-  confirmAndSend('エージェントの一時停止を解除', [{ path: PAUSE_PATH, before: before || '', after: '', remove: true, overwrite: true }],
-    commitMessage(ctx.login, '一時停止を解除'), {
-      note: '解除すると、PC は見回り（3 分ごと）で auto-resume-global・週の起動を戻し、次のきっかけ（ログオン・スリープ解除・一定間隔・確認の復帰・「今すぐ実行」）から、ふだんどおり動きます。クラウドの起票も、次の実行から動きます',
-    });
+  const K = PERIODS[kind];
+  confirmAndSend(K.clearTitle, [{ path: K.path, before: before || '', after: '', remove: true, overwrite: true }], commitMessage(ctx.login, K.clearLog), { note: K.clearNote });
 }
 
 // タスクの書き換えの画面（先頭の priority・status・stage・assignee・paused・keep_session・chrome、質問への回答、ログのメモ）
@@ -1253,9 +1273,9 @@ function repoLinks(p) {
     r.account && r.account !== '-' ? el('span', { class: 'sub' }, ' ・ ', link(r.accountUrl, '@' + r.account, 'account')) : null)));
 }
 
-function render({ branch, tasks, pcs, inbox, projects, roster, archivedCount, agedCount = 0, paths, files, truncated, pauseText = '' }) {
+function render({ branch, tasks, pcs, inbox, projects, roster, archivedCount, agedCount = 0, paths, files, truncated, pauseText = '', boostText = '' }) {
   const now = Date.now();
-  renderPause(parsePause(pauseText, now), pauseText);
+  renderPeriods({ pauseText, boostText }, now);
   // 依存: ID → タスク（保管済みはフォルダで状態を決める）、逆向きの関係、循環
   depView = { idx: dependencyIndex(tasks, files.archived, files.aged || []), rev: dependents(tasks), cycles: dependencyCycles(tasks) };
   const open = tasks.filter((t) => OPEN.includes(t.status));

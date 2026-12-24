@@ -545,6 +545,11 @@ details[data-fold="flow"] { scroll-margin-top: 150px; }
 /* エージェントの一時停止（state/pause.json） */
 .pause-bar { margin: 0 0 12px; padding: 8px 12px; border: 1px solid var(--line, #ccc); border-radius: 6px; }
 .pause-bar.active { border-color: #b26a00; background: rgba(255, 170, 0, 0.12); }
+/* 期限つきの設定のダイアログ: 1 項目 1 行 */
+.period-form { display: grid; gap: 10px; }
+.period-form .note { margin: 0; }
+.period-form input[name="reason"] { width: min(100%, 28em); }
+.pause-bar.boost { border-color: var(--link); background: color-mix(in srgb, var(--link) 10%, transparent); }
 .pause-bar .pause-actions { margin-top: 6px; display: flex; gap: 8px; }
 
 /* 最近の完了 */

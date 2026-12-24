@@ -654,3 +654,13 @@ export function pauseFile({ until, by, reason = '', now = isoLocal() }) {
   if (!(until instanceof Date) || Number.isNaN(until.getTime())) throw new Error('期限が読めません');
   return JSON.stringify({ until: isoLocal(until), by: oneLine(by), reason: oneLine(reason), setAt: now }, null, 2) + '\n';
 }
+
+// 並列数を上げる期間（state/boost.json。キットの Set-LoopBoost と同じ形）。sessions = 同じ PC で同時に動かすセッションの数
+export const BOOST_PATH = 'state/boost.json';
+export const BOOST_SESSIONS = [2, 3, 4];
+export function boostFile({ until, sessions, by, reason = '', now = isoLocal() }) {
+  if (!(until instanceof Date) || Number.isNaN(until.getTime())) throw new Error('期限が読めません');
+  const n = Number(sessions);
+  if (!BOOST_SESSIONS.includes(n)) throw new Error(`本数は ${BOOST_SESSIONS[0]}〜${BOOST_SESSIONS[BOOST_SESSIONS.length - 1]} から選んでください`);
+  return JSON.stringify({ until: isoLocal(until), sessions: n, by: oneLine(by), reason: oneLine(reason), setAt: now }, null, 2) + '\n';
+}
