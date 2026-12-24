@@ -20,9 +20,14 @@ code { background: var(--card); padding: 0 4px; border-radius: 4px; }
 .note, .sub { color: var(--muted); }
 .sub { font-size: 12px; }
 .auth form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.auth label[for="token"] { width: 100%; }
+.token-list { list-style: none; margin: 0; padding: 0; width: 100%; }
+.token-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; }
+.token-role { min-width: 4em; }
+.token-row .token-input { flex: 1; min-width: 12em; }
+.token-owner { flex-basis: 100%; }
+.token-owner:empty { display: none; }
 .auth input[type="password"] { flex: 1 1 320px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); }
-.auth .check { width: 100%; color: var(--muted); }
+.auth form .note { width: 100%; margin: 0; }
 button { padding: 6px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--fg); cursor: pointer; }
 .status { margin: 8px 0; }
 .status.ok { color: var(--ok); }

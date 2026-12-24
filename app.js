@@ -20,6 +20,8 @@ import {
   PAUSE_PATH, pauseUntil, pauseFile, BOOST_PATH, BOOST_SESSIONS, boostFile, bulkItems, commonValue,
 } from './edit.js';
 import { addReposFromUrls, parsePcPrs, openPrRows, authorPrsUrl } from './prs.js';
+import { loadTokens, saveTokens, clearTokens, cleanTokens } from './tokens.js';
+import { pickAnchor, anchorDelta } from './viewstate.js';
 import { qrMatrix, qrPath } from './qr.js';
 import { OPEN_STATUSES, projectSummary, matrix, shade, squarify, dayWindow, ganttRows, createdSeries, ribbonLayout, cumulative,
   calendarDays, sumDays, gridCells, timeTicks, limitRows, usageWindows, nightSpans, SUN_PLACE } from './viz.js';
@@ -31,8 +33,6 @@ const CONFIG = {
   repo: 'loop-control',
   api: 'https://api.github.com',
 };
-const KEY = 'loop-control-dashboard.token';
-const KEY2 = 'loop-control-dashboard.token2';   // 別アカウントのトークン（任意）。PR の読み取りとマージだけに使う
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 const $ = (id) => document.getElementById(id);
@@ -64,18 +64,11 @@ function closeX(dlg) {
   return b;
 }
 
-function loadToken(key = KEY) {
-  try { return sessionStorage.getItem(key) || localStorage.getItem(key) || ''; } catch { return ''; }
-}
-function saveToken(token, remember, key = KEY) {
-  try {
-    sessionStorage.setItem(key, token);
-    if (remember) localStorage.setItem(key, token); else localStorage.removeItem(key);
-  } catch { /* 保存できない環境（プライベートウィンドウなど）では、その場だけ使う */ }
-}
-function clearToken(key = KEY) {
-  try { sessionStorage.removeItem(key); localStorage.removeItem(key); } catch { }
-}
+// ストレージそのものに触れない環境（設定で止めている場合は、参照しただけで例外）もあるので、包んで渡す
+const storageOf = (name) => { try { return window[name]; } catch { return null; } };
+let memoryTokens = [];   // 保存できない環境では、このページを開いている間だけ覚える
+const storedTokens = () => { const t = loadTokens(storageOf('localStorage'), storageOf('sessionStorage')); return t.length ? t : memoryTokens; };
+const mainToken = () => storedTokens()[0] || '';
 
 async function gh(token, path, { raw = false, allow404 = false, method = 'GET', body } = {}) {
   const res = await fetch(CONFIG.api + path, {
@@ -102,27 +95,34 @@ async function gh(token, path, { raw = false, allow404 = false, method = 'GET', 
   return { status: res.status, body: raw ? await res.text() : await res.json() };
 }
 
-// 別アカウントのトークンの持ち主を確かめる。使えなくても、ページの表示は止めない（{ error } を返す）
-async function loadAltAccount() {
-  const token = loadToken(KEY2);
-  if (!token) return null;
+// 2 本目からのトークンの持ち主を確かめる。使えなくても、ページの表示は止めない（{ error } を返す）
+async function loadAltAccount(token) {
   try { return { token, login: (await gh(token, '/user')).body.login }; }
   catch (e) { return { error: e.status === 401 ? '無効か、期限が切れています（401）' : (e.message || String(e)) }; }
 }
-// PR の読み取り: まず主のトークンで読み、読めなければ別アカウントのトークンで読む。どちらでも読めなければ body は null
+// { input } は欄に状態を出すため。使えないトークンには token を付けない
+const loadAltAccounts = () => Promise.all(storedTokens().slice(1).map(async (input) => ({ input, ...(await loadAltAccount(input)) })));
+// 使える 2 本目からのアカウント
+const altAccounts = () => ((ctx && ctx.alts) || []).filter((a) => a.token);
+// PR の読み取り: まず主のトークンで読み、読めなければ 2 本目からを順に使う。どれでも読めなければ body は null
 async function ghAny(path) {
-  const res = await gh(ctx.token, path, { allow404: true });
-  return res.body || !ctx.alt || !ctx.alt.token ? res : gh(ctx.alt.token, path, { allow404: true });
+  let res = await gh(ctx.token, path, { allow404: true });
+  for (const a of altAccounts()) {
+    if (res.body) break;
+    res = await gh(a.token, path, { allow404: true });
+  }
+  return res;
 }
-// そのリポジトリの PR に使うアカウント { token, login, canPush }。書き込めるほう（主を先）を選び、どちらも書き込めなければ読めるほう。
+// そのリポジトリの PR に使うアカウント { token, login, canPush }。書き込めるほう（主を先）を選び、どれも書き込めなければ読めるほう。
 // canPush は、権限を読めなければ undefined
 function repoAccess(owner, repo) {
   const key = `${owner}/${repo}`.toLowerCase();
   if (!ctx.access.has(key)) {
-    const { token, login, alt } = ctx;
+    const { token, login } = ctx;
+    const accounts = [{ token, login }, ...altAccounts()];
     const job = (async () => {
       let readable = null;
-      for (const a of [{ token, login }, alt && alt.token ? alt : null].filter(Boolean)) {
+      for (const a of accounts) {
         const info = (await gh(a.token, `/repos/${owner}/${encodeURIComponent(repo)}`, { allow404: true })).body;
         const x = { token: a.token, login: a.login, canPush: info && info.permissions ? !!info.permissions.push : undefined };
         if (x.canPush) return x;
@@ -153,11 +153,11 @@ function setStatus(text, kind = '') {
   s.className = 'status ' + kind;
 }
 
-async function load(token) {
+async function load(token, { keepVerdicts = false, restore = null } = {}) {
   setStatus('確認中…');
   // 1. 利用者と、組織への所属
   const me = (await gh(token, '/user')).body;
-  const altJob = loadAltAccount();
+  const altJob = loadAltAccounts();
   const membership = (await gh(token, `/user/memberships/orgs/${CONFIG.org}`, { allow404: true })).body;
   let membersStatus = 0;
   if (!membership) membersStatus = (await gh(token, `/orgs/${CONFIG.org}/members/${encodeURIComponent(me.login)}`, { allow404: true })).status;
@@ -192,16 +192,22 @@ async function load(token) {
   const inbox = parseInbox(inboxText);
   const roster = parseRoster(rosterText);
   // 書き込みに使う、読んだ時点の状態
-  archivedCache = null;   // ガントチャート・完了の節の完了は、読み込みのたびに読み直す（ボタン・節を開いたとき）
-  archivedTexts = new Map();
-  doneShown = DONE_PAGE;
-  contribCache = null;    // GitHub の芝も、読み込みのたびに（ビジュアルの節を開いたときに）読み直す
-  openPrsCache = null;    // 未マージの PR も、読み込みのたびに（節を開いたときに）読み直す
-  flowVerdicts.clear();   // マージの流れの承認の段で読んだ PR の状態も読み直す
+  // 読み直しの間も、前に出した内容は消さない（消すと高さが縮んで、見ている位置がずれる）。
+  // 完了の本文は、変わった・消えたファイルだけを捨てる。芝・未マージの PR・PR の状態は、前の値を出したまま読み直す
+  const shas = new Map(entries.filter((e) => e.type === 'blob').map((e) => [e.path, e.sha]));
+  for (const p of [...archivedTexts.keys()]) {
+    if (ctx && ctx.blobs.has(p) && ctx.blobs.get(p) === shas.get(p)) continue;
+    archivedTexts.delete(p);
+    archivedCache?.delete(p);
+  }
+  contribStale = true;
+  openPrsStale = true;
+  if (!keepVerdicts) flowVerdicts.clear();   // マージの流れの承認の段で読んだ PR の状態（自動の読み直しでは保つ。マージの画面は読み直す）
+  for (const [u, v] of prStateCache) if (typeof v === 'string') prStatePrev.set(u, v);
   prStateCache = new Map();   // マージ待ちのタスクの PR の状態も、読み込みのたびに読み直す
   ctx = {
     token, login: me.login, branch, head,
-    alt: await altJob, access: new Map(),
+    alts: await altJob, access: new Map(),
     canWrite: !!(repoInfo.permissions && repoInfo.permissions.push),
     blobs: new Map(entries.filter((e) => e.type === 'blob').map((e) => [e.path, e.sha])),
     texts: new Map(files.tasks.map((p, i) => [p, taskTexts[i]])),
@@ -218,20 +224,56 @@ async function load(token) {
     paths: entries.filter((e) => e.type === 'blob').map((e) => e.path),
     files, truncated: tree.truncated,
   };
+  // 描く直前の位置を覚えて、描いた後に戻す（最初の読み込みは、前に保存した位置）
+  const shown = !$('main').hidden;
+  const anchor = shown ? currentAnchor() : restore?.anchor;
+  const inner = shown ? innerScrolls() : restore?.inner;
   render(view);
+  if (anchor) holdPosition(anchor, inner);
   newRequestForm = ctx.canWrite ? buildNewRequestForm(roster) : null;
   $('newRequestBtn').hidden = !ctx.canWrite;
-  $('tokenBox').open = false;
-  showAltAccount();
+  showAccounts();
   setStatus(`${me.login} として表示しています（${new Date().toLocaleString()} 時点${autoReloadMinutes() ? `。${autoReloadMinutes()} 分ごとに自動で再読み込みします（操作中は見送り）` : '。自動では再読み込みしません'}）${ctx.canWrite ? '。書き込みできます' : '。書き込みの権限が無いので、参照だけです'}`, 'ok');
 }
 
-// 「トークン」の中の、別アカウントのトークンの状態
-function showAltAccount() {
-  const a = ctx && ctx.alt;
-  const s = $('altStatus');
-  s.className = 'sub' + (a && a.error ? ' warn-text' : '');
-  s.textContent = !a ? '入れていません' : a.error ? `使えません: ${a.error}` : `${a.login} のトークンを使っています`;
+// 「トークン」の中の、トークンごとの入力欄。保存済みの値を入れておき（伏せ字）、足す・消すをして「適用」する
+function tokenRow(value = '') {
+  const input = el('input', { type: 'password', class: 'token-input', placeholder: 'github_pat_…', spellcheck: 'false', autocomplete: 'off' });
+  input.value = value;
+  const remove = el('button', { type: 'button', class: 'mini token-remove' }, '欄を削除');
+  const row = el('li', { class: 'token-row' }, el('span', { class: 'token-role sub' }), input, remove, el('span', { class: 'token-owner sub', role: 'status' }));
+  remove.addEventListener('click', () => {
+    row.remove();
+    if (!$('tokenList').children.length) $('tokenList').append(tokenRow());
+    labelTokenRows();
+  });
+  return row;
+}
+function labelTokenRows() {
+  [...$('tokenList').children].forEach((row, i) => {
+    const name = i === 0 ? '1（主）' : String(i + 1);
+    row.querySelector('.token-role').textContent = name;
+    row.querySelector('.token-input').setAttribute('aria-label', `トークン ${name}`);
+    row.querySelector('.token-remove').setAttribute('aria-label', `トークン ${name} の欄を削除`);
+  });
+}
+// 保存済みのトークンで欄を作り直す。空のときは、主と、もう 1 本の欄を出す
+function fillTokenRows() {
+  const tokens = storedTokens();
+  $('tokenList').replaceChildren(...(tokens.length ? tokens : ['', '']).map((t) => tokenRow(t)));
+  labelTokenRows();
+  showAccounts();
+}
+// 欄の下に、そのトークンの持ち主（使えないときは理由）を出す
+function showAccounts() {
+  if (!ctx) return;
+  const byToken = new Map([[ctx.token, { login: ctx.login }], ...ctx.alts.map((a) => [a.input, a])]);
+  for (const row of $('tokenList').children) {
+    const a = byToken.get(row.querySelector('.token-input').value.trim());
+    const s = row.querySelector('.token-owner');
+    s.className = 'token-owner sub' + (a && a.error ? ' warn-text' : '');
+    s.textContent = !a ? '' : a.error ? `使えません: ${a.error}` : `${a.login} のトークンを使っています`;
+  }
 }
 
 let view = null;          // 表示に使った材料（書き込みの後は、ここを手元で直して描き直す）
@@ -427,7 +469,8 @@ function fetchPrState(u) {
   prStateCache.set(u, job);
   return job;
 }
-const prStateOf = (u) => { const v = prStateCache.get(u); return typeof v === 'string' ? v : undefined; };
+const prStatePrev = new Map();   // 前の読み込みで分かった状態（読み直す間の表示に使う）
+const prStateOf = (u) => { const v = prStateCache.get(u); return typeof v === 'string' ? v : prStatePrev.get(u); };
 // タスクの表の PR（GitHub のもの）の状態を読む。新しく読んだものがあれば、読み終わってから 1 回だけ描き直す（マージ済みを行から外すため）
 function loadTaskPrStates(urls) {
   if (!ctx || !ctx.token) return;
@@ -2054,14 +2097,16 @@ const dayLabel = (d) => `${Number(d.slice(4, 6))}/${Number(d.slice(6))}`;
 
 let contribCache = null;     // { rows } または { error }
 let contribLoading = null;
+let contribStale = false;
 
 function contribBlock() {
   const box = el('div', { class: 'contrib' }, el('p', { class: 'note' }, 'ビジュアルの節を開くと読みます'));
   const details = document.querySelector('details[data-fold=visuals]');
   const start = () => {
-    if (contribCache) { drawContrib(box); return; }
-    box.replaceChildren(el('p', { class: 'note' }, '読み込み中…'));
-    contribLoading ||= fetchContributions().then((r) => { contribCache = r; }, (e) => { contribCache = { error: e }; }).finally(() => { contribLoading = null; });
+    if (contribCache) drawContrib(box);
+    else box.replaceChildren(el('p', { class: 'note' }, '読み込み中…'));
+    if (contribCache && !contribStale) return;
+    contribLoading ||= fetchContributions().then((r) => { contribCache = r; }, (e) => { contribCache = { error: e }; }).finally(() => { contribLoading = null; contribStale = false; });
     contribLoading.then(() => drawContrib(box));
   };
   if (details && details.open) start();
@@ -2202,6 +2247,7 @@ function treemap(rows) {
 
 let openPrsCache = null;     // { lists: [{ full, projects, prs: [...] | null（読めない）, status, canPush, login }], searchFailed: [login…] }
 let openPrsLoading = null;
+let openPrsStale = false;
 
 const taskPrUrls = (t, projects) => findPullRequests(t.refsText, (projects.get(t.project) || {}).repos || []).map((x) => x.url);
 
@@ -2209,9 +2255,10 @@ function renderOpenPrs({ tasks, projects }) {
   const box = $('openPrs');
   const details = document.querySelector('details[data-fold=prs]');
   const start = () => {
-    if (openPrsCache) { drawOpenPrs(box, tasks, projects); return; }
-    box.replaceChildren(el('p', { class: 'note' }, '読み込み中…'));
-    openPrsLoading ||= fetchOpenPrs(tasks, projects).then((r) => { openPrsCache = r; }).finally(() => { openPrsLoading = null; });
+    if (openPrsCache) drawOpenPrs(box, tasks, projects);
+    else box.replaceChildren(el('p', { class: 'note' }, '読み込み中…'));
+    if (openPrsCache && !openPrsStale) return;
+    openPrsLoading ||= fetchOpenPrs(tasks, projects).then((r) => { openPrsCache = r; openPrsStale = false; }).finally(() => { openPrsLoading = null; });
     openPrsLoading.then(() => { if (box.isConnected) drawOpenPrs(box, tasks, projects); }, (e) => box.replaceChildren(el('p', { class: 'status error' }, `読み込めませんでした（${e.message || e}）`)));
   };
   if (details && details.open) start();
@@ -2222,7 +2269,7 @@ function renderOpenPrs({ tasks, projects }) {
 }
 
 async function fetchOpenPrs(tasks, projects) {
-  const accounts = [{ token: ctx.token, login: ctx.login }, ...(ctx.alt && ctx.alt.token ? [ctx.alt] : [])];
+  const accounts = [{ token: ctx.token, login: ctx.login }, ...altAccounts()];
   const searchFailed = [];
   // 作成者での検索: 表に無いリポジトリの PR も見つける
   const found = (await Promise.all(accounts.map(async (a) => {
@@ -2674,19 +2721,76 @@ function restoreFolds() {
   }
 }
 
-// 読み直し（手動・自動とも）。重ねて走らせない。自動のときは、ページのスクロールの位置を保つ
+// ---- 見ている位置と画面の状態（viewstate.js） ----
+const VIEW_KEY = 'loop-control-dashboard.view';   // ブラウザの再読み込みをまたぐ分（このタブの中だけ）
+const sectionRects = () => [...$('main').children].filter((x) => x.id !== 'pauseBar').map((x, i) => {
+  const r = x.getBoundingClientRect();
+  return { key: x.dataset.fold || x.querySelector('[id]')?.id || String(i), top: r.top, bottom: r.bottom };
+});
+const currentAnchor = () => pickAnchor(sectionRects(), window.scrollY, document.querySelector('.topbar').offsetHeight);
+// 横や中でスクロールする欄の位置
+const INNER_SCROLL = '.scroll, #pcs';
+const innerScrolls = () => [...$('main').querySelectorAll(INNER_SCROLL)].map((x) => [x.scrollLeft, x.scrollTop]);
+function restoreInner(list) {
+  [...$('main').querySelectorAll(INNER_SCROLL)].forEach((x, i) => { if (list[i]) [x.scrollLeft, x.scrollTop] = list[i]; });
+}
+// 描き直しのあと、覚えた位置に戻す。後から届く内容（PR の状態など）で高さが変わる間も合わせ直し、利用者が触ったらやめる
+let stopHolding = () => {};
+function holdPosition(anchor, inner = []) {
+  stopHolding();
+  if ($('main').hidden) return;
+  const apply = () => {
+    const d = anchorDelta(anchor, sectionRects(), window.scrollY);
+    if (d) window.scrollBy({ top: d, behavior: 'instant' });
+  };
+  const events = ['pointerdown', 'keydown', 'wheel', 'touchstart'];
+  const observer = new ResizeObserver(apply);
+  const timer = setTimeout(() => stopHolding(), 8000);
+  stopHolding = () => {
+    observer.disconnect();
+    clearTimeout(timer);
+    for (const type of events) window.removeEventListener(type, stopHolding, { capture: true });
+    stopHolding = () => {};
+  };
+  for (const type of events) window.addEventListener(type, stopHolding, { capture: true, passive: true });
+  restoreInner(inner);
+  apply();
+  observer.observe($('main'));
+}
+function saveViewState() {
+  if ($('main').hidden) return;
+  try {
+    sessionStorage.setItem(VIEW_KEY, JSON.stringify({ anchor: currentAnchor(), inner: innerScrolls(), expanded: [...expanded], flowSelected, doneShown, doneFilter }));
+  } catch { }
+}
+// 保存した状態を読み、描く前に画面の状態を戻す。位置は、最初の読み込みのあとに戻す
+function restoreViewState() {
+  try {
+    const s = JSON.parse(sessionStorage.getItem(VIEW_KEY) || 'null');
+    if (!s) return null;
+    for (const k of s.expanded || []) expanded.add(k);
+    flowSelected = String(s.flowSelected || '');
+    if (s.doneShown > 0) doneShown = s.doneShown;
+    Object.assign(doneFilter, s.doneFilter || {});
+    return s;
+  } catch { return null; }
+}
+
+// 読み直し（手動・自動とも）。重ねて走らせない。見ている位置と開閉は保つ
 let loading = false;
 let lastLoaded = 0;
 let lastActivity = 0;
-async function reloadAll(token, { auto = false } = {}) {
-  if (loading) return;
+async function reloadAll(token, { auto = false, restore = null } = {}) {
+  if (loading) return false;
   loading = true;
-  const y = window.scrollY;
   try {
-    await load(token);
-    if (auto) requestAnimationFrame(() => window.scrollTo(0, y));
+    await load(token, { keepVerdicts: auto, restore });
+    return true;
   } catch (e) {
-    showError(e);
+    // 表示できていて、通信の失敗などなら、内容は消さずに知らせるだけにする（認証・権限の失敗は、入力に戻す）
+    if (!$('main').hidden && ![401, 403, 404, 'org'].includes(e.status)) setStatus(`再読み込みできませんでした（${e.message || e}）。前に読んだ内容を表示しています`, 'error');
+    else showError(e);
+    return false;
   } finally {
     loading = false;
     lastLoaded = Date.now();   // 失敗しても、次の試みは間隔を空ける
@@ -2702,7 +2806,7 @@ function setupAutoReload() {
     window.addEventListener(type, () => { lastActivity = Date.now(); }, { capture: true, passive: true });
   }
   const tick = () => {
-    const t = loadToken();
+    const t = mainToken();
     const a = document.activeElement;
     const editing = !!a && a !== pick && (a.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName));
     const hold = autoReloadHold({
@@ -2718,6 +2822,11 @@ function setupAutoReload() {
   document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
 }
 
+// 読んで覚えた内容を捨てる（トークンを変えた・消したとき）
+function forgetLoaded() {
+  archivedCache = null; archivedTexts = new Map(); contribCache = null; openPrsCache = null;
+  prStateCache = new Map(); prStatePrev.clear(); flowVerdicts.clear();
+}
 function init() {
   $('repoName').replaceChildren(link(`https://github.com/${CONFIG.owner}/${CONFIG.repo}`, `${CONFIG.owner}/${CONFIG.repo}`));
   $('orgName').replaceChildren(link(`https://github.com/${CONFIG.org}`, CONFIG.org));
@@ -2725,33 +2834,46 @@ function init() {
   const closeToken = () => { $('tokenBox').open = false; $('tokenBox').querySelector('summary').focus(); };
   $('tokenClose').addEventListener('click', closeToken);
   $('tokenBox').addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && $('tokenBox').open) { ev.preventDefault(); closeToken(); } });
-  const form = $('tokenForm');
-  form.addEventListener('submit', (ev) => {
+  $('tokenForm').addEventListener('submit', async (ev) => {
     ev.preventDefault();
-    const token = $('token').value.trim();
-    if (!token) return;
-    saveToken(token, $('remember').checked);
-    $('token').value = '';
-    reloadAll(token);
+    const tokens = cleanTokens([...$('tokenList').querySelectorAll('.token-input')].map((x) => x.value));
+    if (!tokens.length) { setStatus('トークンを入れてください', 'error'); return; }
+    if (loading) { setStatus('読み込み中です。終わってから、もう一度「適用」を押してください', 'error'); return; }
+    memoryTokens = tokens;
+    const saved = saveTokens(storageOf('localStorage'), storageOf('sessionStorage'), tokens);
+    // 主のアカウントが変わることがあるので、前のアカウントで読んだものは持ち越さない
+    forgetLoaded();
+    fillTokenRows();
+    if (!await reloadAll(tokens[0])) return;
+    $('tokenBox').open = false;
+    if (!saved) setStatus('このブラウザにはトークンを保存できません。このページを開いている間だけ使います', 'error');
   });
-  $('altForm').addEventListener('submit', (ev) => {
-    ev.preventDefault();
-    const token = $('altToken').value.trim();
-    if (!token) return;
-    saveToken(token, $('altRemember').checked, KEY2);
-    $('altToken').value = '';
-    const t = loadToken();
-    if (t) reloadAll(t); else $('altStatus').textContent = '保存しました。上のトークンを入れると使えます';
+  $('tokenAdd').addEventListener('click', () => {
+    const row = tokenRow();
+    $('tokenList').append(row);
+    labelTokenRows();
+    row.querySelector('.token-input').focus();
   });
-  $('altForget').addEventListener('click', () => { clearToken(KEY2); if (ctx) { ctx.alt = null; ctx.access.clear(); } showAltAccount(); });
-  $('reload').addEventListener('click', () => { const t = loadToken(); if (t) reloadAll(t); else setStatus('トークンを入れてください'); });
+  $('reload').addEventListener('click', () => { const t = mainToken(); if (t) reloadAll(t); else setStatus('トークンを入れてください'); });
   setupAutoReload();
   setupSelectionExit();
-  $('forget').addEventListener('click', () => { clearToken(); clearToken(KEY2); ctx = null; blobTexts.clear(); showAltAccount(); if ($('dialog').open) $('dialog').close(); $('main').hidden = true; $('newRequestBtn').hidden = true; setStatus('トークンを削除しました'); });
+  $('forget').addEventListener('click', () => {
+    clearTokens(storageOf('localStorage'), storageOf('sessionStorage'));
+    memoryTokens = []; ctx = null; blobTexts.clear(); stopHolding(); forgetLoaded();
+    try { sessionStorage.removeItem(VIEW_KEY); } catch { }
+    fillTokenRows();
+    if ($('dialog').open) $('dialog').close();
+    $('main').hidden = true; $('newRequestBtn').hidden = true; setStatus('トークンを削除しました');
+  });
   $('newRequestBtn').addEventListener('click', openNewRequest);
   restoreFolds();
-  const t = loadToken();
-  if (t) reloadAll(t);
+  // 位置は、内容を読んでから自分で戻す（ブラウザの復元は、内容が無い時点で行われて効かない）
+  history.scrollRestoration = 'manual';
+  const restore = restoreViewState();
+  window.addEventListener('pagehide', saveViewState);
+  fillTokenRows();
+  const t = mainToken();
+  if (t) reloadAll(t, { restore });
   else { setStatus('トークンを入れてください（右上の「トークン」）'); $('tokenBox').open = true; }
 }
 init();
