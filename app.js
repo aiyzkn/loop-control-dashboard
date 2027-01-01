@@ -11,7 +11,7 @@ import {
   taskPhase, runningTaskIds, PHASE_JA, PHASE_TURN, questionState, autoReloadHold, AUTO_RELOAD_MINUTES, reviewPrItems, prMergeOrder, prsFinished, compactPrs, section,
   DEP_JA, parseDepends, dependsText, dependencyState, dependencyIndex, dependents, dependencyCycles, parsePause,
 } from './parse.js';
-import { parseBoost } from './parse.js';
+import { parseBoost, agentsWithoutPc, CLOUD_WORK_PATH } from './parse.js';
 import {
   PRIORITIES, STATUSES, STAGES, staleChanges, kickRequestPath, kickRequest, applyTaskEdits, rebaseTaskEdits, flagFront, planReorder, priorityColumns, lineDiff, commitMessage, isoLocal,
   MERGE_METHODS, parsePrUrl, summarizeChecks, mergeVerdict, githubRepos, taskForPr,
@@ -186,6 +186,8 @@ async function load(token, { keepVerdicts = false, restore = null } = {}) {
   const pauseText = entries.some((e) => e.type === 'blob' && e.path === PAUSE_PATH) ? await read(PAUSE_PATH) : '';
   // 並列数を上げる期間（state/boost.json。無ければふだんの数）
   const boostText = entries.some((e) => e.type === 'blob' && e.path === BOOST_PATH) ? await read(BOOST_PATH) : '';
+  // クラウドの作業の実行の印（無ければ空）
+  const cloudWorkText = entries.some((e) => e.type === 'blob' && e.path === CLOUD_WORK_PATH) ? await read(CLOUD_WORK_PATH) : '';
   const projects = new Map(files.projects.map((p, i) => { const x = parseProject(p, projectTexts[i]); return [x.id, x]; }));
   const tasks = sortTasks(files.tasks.map((p, i) => parseTask(p, taskTexts[i])));
   const pcs = pcTexts.map((t, i) => { try { return JSON.parse(t); } catch { return { agentId: files.pcs[i], error: '読めない' }; } });
@@ -217,7 +219,7 @@ async function load(token, { keepVerdicts = false, restore = null } = {}) {
     projectIds: [...projects.keys()].sort(),
   };
   view = {
-    branch, tasks, pcs, inbox, projects, roster, pauseText, boostText,
+    branch, tasks, pcs, inbox, projects, roster, pauseText, boostText, cloudWorkText,
     pcPrs: pcPrTexts.map(parsePcPrs).filter(Boolean),
     archivedCount: files.archived.length,
     agedCount: (files.aged || []).length,
@@ -1360,7 +1362,7 @@ function repoLinks(p) {
     r.account && r.account !== '-' ? el('span', { class: 'sub' }, ' ・ ', link(r.accountUrl, '@' + r.account, 'account')) : null)));
 }
 
-function render({ branch, tasks, pcs, inbox, projects, roster, archivedCount, agedCount = 0, paths, files, truncated, pauseText = '', boostText = '' }) {
+function render({ branch, tasks, pcs, inbox, projects, roster, archivedCount, agedCount = 0, paths, files, truncated, pauseText = '', boostText = '', cloudWorkText = '' }) {
   const now = Date.now();
   renderPeriods({ pauseText, boostText }, now);
   // 依存: ID → タスク（保管済みはフォルダで状態を決める）、逆向きの関係、循環
@@ -1492,7 +1494,22 @@ function render({ branch, tasks, pcs, inbox, projects, roster, archivedCount, ag
 
   // PC
   const pcBody = $('pcs');
-  if (pcs.length === 0) {
+  // 名簿にあって、PC の状況を書かないエージェント（クラウドなど）。PC だけの欄は「—」
+  const others = agentsWithoutPc(roster, pcs, tasks, cloudWorkText);
+  const otherRow = (a) => {
+    const none = () => el('td', { title: 'PC の状況を書かないエージェントのため、記録がありません' }, el('span', { class: 'sub' }, '—'));
+    const parts = [['作業中', a.doing], ['判断・マージ待ちなど', a.held], ['着手待ち（指名）', a.ready]].filter(([, l]) => l.length);
+    return el('tr', { class: 'agent-only' },
+      el('td', {}, signal(a.doing.length ? 'green' : 'off', a.doing.length ? '緑（作業中のタスクを担当している）' : '消灯（担当して作業中のタスクが無い）')),
+      el('td', {}, agentLink(a.id, roster, branch, files), el('div', { class: 'sub' }, [a.pc, a.tool].filter(Boolean).join(' ・ '))),
+      none(), none(),
+      a.lastAt ? el('td', { title: '進行中のタスクの担当・ログと、クラウドの作業の実行の印から' }, ageText(a.lastAt), el('div', { class: 'sub' }, `${a.lastAt}（タスクなどの記録）`))
+        : el('td', { title: '進行中のタスクに、このエージェントの記録がありません（完了したタスクは見ません）' }, el('span', { class: 'sub' }, '記録なし')),
+      none(),
+      el('td', { class: 'reason-cell' }, ...(parts.length ? parts.map(([name, l]) => el('div', { title: l.map((t) => t.title || t.id).join('\n') }, `${name} ${l.length} 件`)) : ['担当・指名のタスクなし'])),
+      none(), none(), none(), none(), none());
+  };
+  if (pcs.length === 0 && others.length === 0) {
     pcBody.replaceChildren(el('p', { class: 'note' }, 'PC の状況はまだありません（自動起動 kick.ps1 を有効にした PC が state/pcs/ に書きます）'));
   } else {
     const rows = pcs.sort((a, b) => String(a.agentId).localeCompare(String(b.agentId))).map((p) => {
@@ -1519,7 +1536,7 @@ function render({ branch, tasks, pcs, inbox, projects, roster, archivedCount, ag
     });
     pcBody.replaceChildren(el('table', {},
       el('thead', {}, el('tr', {}, ...['信号', 'エージェント / PC', '5 時間の利用', '週の利用', '最後の確認', 'スリープ（いま・直近）', '判断', 'セッション', '次の復帰', '次の週次の起動', '前に起こした', '即時実行'].map((h) => el('th', {}, h)))),
-      el('tbody', {}, ...rows)), limitBlock({ pcs, roster, now }));
+      el('tbody', {}, ...rows, ...others.map(otherRow))), limitBlock({ pcs, roster, now }));
   }
 
   // タスク

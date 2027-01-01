@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseFrontMatter, parseTask, sortTasks, parseInbox, pickFiles, ageText, isOrgMember, section, bulletValue,
-  hostUrl, accountUrl, repoUrl, parseProject, parseRoster, findPullRequests, taskSignal, pcSignal, overallSignal, countByProject, countByDay, doneRatio } from '../parse.js';
+  hostUrl, accountUrl, repoUrl, parseProject, parseRoster, findPullRequests, taskSignal, pcSignal, overallSignal, countByProject, countByDay, doneRatio, logTimes, agentsWithoutPc } from '../parse.js';
 
 const task = `---
 id: 20261119-demo
@@ -270,4 +270,21 @@ test('回答の行: 「回答」のあとに日付・書き手の括弧があっ
   assert.equal(qs[1].answer, 'A');
   assert.equal(questionState(qs[0]), 'answered');
   assert.equal(questionState(qs[2]), 'open');
+});
+
+test('ログの書き手ごとの最後の時刻', () => {
+  assert.deepEqual(logTimes('- 2027-01-01T09:00:00+09:00 [a] x\n- 2027-01-01T01:00:00Z [a] y\n- 2027-01-01T08:00:00+09:00 [b] z\n- いつか [c] w'),
+    { a: '2027-01-01T01:00:00Z', b: '2027-01-01T08:00:00+09:00' });
+});
+
+test('PC の状況を書かないエージェント: 名簿の残り全員を、タスクと実行の印から出す', () => {
+  const roster = ['pc1', 'cloud-claude', 'cloud-muse'].map((id) => ({ id, pc: 'P', tool: 'T' }));
+  const t = (o) => ({ status: 'ready', assignee: 'any', claimedBy: '', heartbeatAt: '', claimedAt: '', logTimes: {}, ...o });
+  const tasks = [t({ id: 'd', status: 'doing', claimedBy: 'cloud-claude', heartbeatAt: '2027-01-01T10:00:00+09:00' }), t({ id: 'w', status: 'review', claimedBy: 'cloud-claude' }),
+    t({ id: 'r', assignee: 'cloud-muse' }), t({ id: 'x', logTimes: { 'cloud-muse': '2026-12-30T10:00:00+09:00' } })];
+  const r = agentsWithoutPc(roster, [{ agentId: 'pc1' }], tasks, '{"startedAt":"2027-01-01T11:00:00+09:00"}');
+  assert.deepEqual(r.map((a) => [a.id, a.doing.length, a.held.length, a.ready.length, a.lastAt]),
+    [['cloud-claude', 1, 1, 0, '2027-01-01T11:00:00+09:00'], ['cloud-muse', 0, 0, 1, '2026-12-30T10:00:00+09:00']]);
+  // 記録が無い・印が壊れているときも、行は出す
+  assert.deepEqual(agentsWithoutPc(roster, [], [], '{').map((a) => a.lastAt), ['', '', '']);
 });
