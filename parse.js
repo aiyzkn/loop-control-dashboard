@@ -96,6 +96,7 @@ export function parseTask(path, text) {
     // Claude Desktop の Computer use が要る（CLI のセッションでは進められない。自動起動は、このタスクのためにセッションを起こさない。キットの kick.ps1）
     computerUse: flagValue(fm.computer_use),
     computerUseRaw: fm.computer_use,
+    logTimes: logTimes(section(text, 'ログ')),
     lastLogBy: lastLogAuthor(section(text, 'ログ')),
     lastLogText: lastLogEvent(section(text, 'ログ')),
     questions: parseQuestions(text),
@@ -104,6 +105,41 @@ export function parseTask(path, text) {
     // PR / MR を拾うための本文（成果物と現在地。そのままは表示しない）
     refsText: (section(text, '成果物') + '\n' + here).replace(/<!--[\s\S]*?-->/g, ''),
   };
+}
+
+// 「## ログ」の行（`- <時刻> [<ID>] <出来事>`）から、書き手ごとの最後の時刻 { ID: 時刻 }
+export function logTimes(logText) {
+  const out = {};
+  for (const m of String(logText || '').matchAll(/^-\s+(\S+)\s+\[([^\]]+)\]/gm)) {
+    const at = Date.parse(m[1]);
+    if (!Number.isNaN(at) && !(Date.parse(out[m[2]]) >= at)) out[m[2]] = m[1];
+  }
+  return out;
+}
+
+// クラウドの作業の実行の印（cloud-claude だけが書く。AGENTS.md 1 章）
+export const CLOUD_WORK_PATH = 'state/cloud/work.json';
+const CLOUD_WORK_AGENT = 'cloud-claude';
+// 名簿（roster.md）にあって、PC の状況（state/pcs/<ID>.json）を書かないエージェント（クラウドなど）の行。
+// 動きは、進行中のタスクの担当・ログと、クラウドの作業の実行の印から導く。lastAt は最後の記録の時刻（無ければ空）
+export function agentsWithoutPc(roster, pcs, tasks, cloudWorkText = '') {
+  const known = new Set((pcs || []).map((p) => p.agentId));
+  let work = null;
+  try { work = JSON.parse(cloudWorkText || 'null'); } catch { /* 読めない印は、無いものとして扱う */ }
+  const seen = new Set();
+  return (roster || []).filter((r) => r.id && !known.has(r.id) && !seen.has(r.id) && seen.add(r.id)).map((r) => {
+    const claimed = (tasks || []).filter((t) => t.claimedBy === r.id);
+    const run = r.id === CLOUD_WORK_AGENT && work ? work : null;
+    const times = [...(tasks || []).map((t) => t.logTimes && t.logTimes[r.id]), ...claimed.flatMap((t) => [t.heartbeatAt, t.claimedAt]), run && run.startedAt, run && run.finishedAt]
+      .filter((x) => !Number.isNaN(Date.parse(x))).sort((a, b) => Date.parse(b) - Date.parse(a));
+    return {
+      id: r.id, pc: r.pc, tool: r.tool,
+      doing: claimed.filter((t) => t.status === 'doing'),
+      held: claimed.filter((t) => ['waiting', 'review', 'blocked'].includes(t.status)),
+      ready: (tasks || []).filter((t) => t.status === 'ready' && !t.claimedBy && t.assignee === r.id),
+      lastAt: times[0] || '',
+    };
+  });
 }
 
 // 「## ログ」の最後の行の出来事（`- <時刻> [<ID>] <出来事>` の <出来事>）。無ければ空
