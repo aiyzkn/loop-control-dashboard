@@ -1010,6 +1010,8 @@ function renderBoard(open, { pending = false } = {}) {
       };
       const up = () => moveTask(columns, t.id, p, i - 1);
       const down = () => moveTask(columns, t.id, p, i + 1);
+      const top = () => moveTask(columns, t.id, p, 0);
+      const bottom = () => moveTask(columns, t.id, p, columns[p].length - 1);
       const left = () => moveTask(columns, t.id, PRIORITIES[pi - 1], columns[PRIORITIES[pi - 1]].length);
       const right = () => moveTask(columns, t.id, PRIORITIES[pi + 1], 0);
       const box = el('input', { type: 'checkbox', class: 'card-check', 'aria-label': `${t.title || t.id} を選択` });
@@ -1018,7 +1020,8 @@ function renderBoard(open, { pending = false } = {}) {
         el('div', { class: 'card-title clamp3', title: t.title || t.id }, t.title || t.id),
         el('div', { class: 'card-foot' }, el('span', { class: 'sub' }, t.order != null ? `order ${t.order}` : 'order なし'),
           el('span', { class: 'card-btns' },
-            btn('↑', '上へ', up, i === 0), btn('↓', '下へ', down, i === columns[p].length - 1),
+            btn('最上', '最上部へ移動', top, i === 0), btn('↑', '上へ', up, i === 0),
+            btn('↓', '下へ', down, i === columns[p].length - 1), btn('最下', '最下部へ移動', bottom, i === columns[p].length - 1),
             btn('←', '優先度を上げる', left, pi === 0), btn('→', '優先度を下げる', right, pi === PRIORITIES.length - 1),
             btn('✎', '編集', () => openEditor(t)))));
       card.addEventListener('dragstart', (ev) => { dragId = t.id; ev.dataTransfer.effectAllowed = 'move'; ev.dataTransfer.setData('text/plain', t.id); card.classList.add('dragging'); });
@@ -2779,11 +2782,22 @@ function restoreViewState() {
 
 // 読み直し（手動・自動とも）。重ねて走らせない。見ている位置と開閉は保つ
 let loading = false;
+// 読み込みの間（失敗を含めて終わるまで）、「適用」を押せなくし、読み込み中であることをボタンに出す
+function setLoading(on) {
+  const b = $('tokenApply');
+  if (on) setLoading.focused = document.activeElement === b;   // 無効にするとフォーカスが外れるので、終わったら戻す
+  loading = on;
+  b.disabled = on;
+  b.textContent = on ? '読み込み中…' : APPLY_LABEL;
+  $('tokenForm').setAttribute('aria-busy', String(on));
+  if (!on && setLoading.focused && $('tokenBox').open && document.activeElement === document.body) b.focus();
+}
+const APPLY_LABEL = $('tokenApply').textContent;
 let lastLoaded = 0;
 let lastActivity = 0;
 async function reloadAll(token, { auto = false, restore = null } = {}) {
   if (loading) return false;
-  loading = true;
+  setLoading(true);
   try {
     await load(token, { keepVerdicts: auto, restore });
     return true;
@@ -2793,7 +2807,7 @@ async function reloadAll(token, { auto = false, restore = null } = {}) {
     else showError(e);
     return false;
   } finally {
-    loading = false;
+    setLoading(false);
     lastLoaded = Date.now();   // 失敗しても、次の試みは間隔を空ける
   }
 }
